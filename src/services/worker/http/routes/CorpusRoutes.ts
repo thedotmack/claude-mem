@@ -10,7 +10,7 @@ import type { CorpusFilter } from '../../knowledge/types.js';
 import { logger } from '../../../../utils/logger.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
-import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { assertDateOrder, resolveDateBound } from '../../../../shared/date-bounds.js';
 import { CORPUS_STREAM_ABSOLUTE_CAP_MS } from '../../../../servers/corpus-worker-stream.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
 import { maxConcurrentAgents } from '../../../../shared/max-concurrent-agents.js';
@@ -441,8 +441,10 @@ export class CorpusRoutes extends BaseRouteHandler {
     // before any SSE headers go out). Left alone it reaches the search
     // strategies, whose error handling turns it into a failed or unfiltered build.
     try {
-      if (dateStart) resolveDateBound(dateStart, 'start');
-      if (dateEnd) resolveDateBound(dateEnd, 'end');
+      assertDateOrder(
+        dateStart ? resolveDateBound(dateStart, 'start') : undefined,
+        dateEnd ? resolveDateBound(dateEnd, 'end') : undefined,
+      );
     } catch (error) {
       this.recordCorpus({
         ...usage,

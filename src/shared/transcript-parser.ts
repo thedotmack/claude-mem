@@ -2,7 +2,7 @@ import { readTranscriptTail } from './advisor-transcript.js';
 import { codexRolloutItems } from './codex-rollout.js';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'fs';
 import { logger } from '../utils/logger.js';
-import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { stripMemoryTags, stripPromptTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 
 /**
  * First backward chunk. The last 64 KB of a 2 GB Claude Code transcript already
@@ -337,7 +337,7 @@ export function extractCodexAssistantTurn(transcriptPath: string, expectedTurnId
     if (record.type === 'turn_context' && typeof item.model === 'string') model = item.model;
     if (prompt !== undefined) {
       promptSeen = true;
-      privateTurn = prompt !== '' && !stripMemoryTags(prompt).trim();
+      privateTurn = stripPromptTags(prompt).isPrivate;
     }
     if (!privateTurn && (promptSeen || turnId) && entry.answer?.trim()) {
       answer = entry.answer;

@@ -419,6 +419,7 @@ export const myworkRu: Record<string, string> = {
   'All': 'Все',
   'Needs you': 'Ждут вас',
   'Closed': 'Закрыто',
+  'Still open': 'Всё ещё открыто',
   'Needs you first': 'Сначала ждущие вас',
   'Newest': 'Сначала новые',
   'Most progress': 'Больше прогресса',

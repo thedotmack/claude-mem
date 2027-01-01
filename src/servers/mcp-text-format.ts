@@ -334,7 +334,7 @@ export function formatMcpPayload(purpose: McpTextPurpose, payload: unknown): Mcp
       const next = server
         ? (purpose === 'server-timeline' ? 'Next: get_observations(ids=[...]) for only the relevant server records you choose.' : 'Next: timeline(anchor=ID) for server context, then get_observations(ids=[...]) for only the records you choose.')
         : hasTypedIds
-          ? 'Next: timeline(anchor=ID) for a numeric observation ID or an S-prefixed session ID. For P-prefixed prompts, use timeline(query=...) to find a relevant observation. Then get_observations(ids=[...]) for selected numeric observation IDs only; never pass S/P IDs.'
+          ? 'Next: timeline(anchor=ID) for a numeric observation ID, an S-prefixed session ID, or a P-prefixed prompt ID. Then get_observations(ids=[...]) for selected numeric observation IDs only; never pass S/P IDs.'
           : 'Next: timeline(anchor=ID) for context around relevant results, then get_observations(ids=[...]) for full details of the IDs you choose.';
       const entries = results.map(({ value, prefix }) => {
         const row = record(value);
@@ -443,6 +443,14 @@ export function formatWorkerMcpResponse(purpose: McpTextPurpose, payload: unknow
       const budget = MAX_TEXT_BYTES - Buffer.byteLength(rawText, 'utf8') - 2;
       return mcpTextResult(`${bounded(ordinary, budget)}\n\n${rawText}`, data.isError === true);
     }
+    // The worker puts the selected prompt first. Cut only between lines of
+    // its surrounding timeline so a clipped #P95 cannot turn into #P9.
+    if (purpose === 'context' && readable.length === 1 && /^# Timeline around anchor: P\d+\n\*\*Window:\*\*/.test(readable[0])
+      && Buffer.byteLength(readable[0]) > MAX_TEXT_BYTES) {
+      const note = '\n[Response shortened; open a nearby ID for more context.]';
+      const head = bounded(readable[0], MAX_TEXT_BYTES - Buffer.byteLength(note), '');
+      return mcpTextResult(head.slice(0, head.lastIndexOf('\n')) + note, data.isError === true);
+    }
     if (readable.length) return mcpTextResult(readable.join('\n\n'), data.isError === true, purpose === 'observations' ? MAX_OBSERVATION_TEXT_BYTES : MAX_TEXT_BYTES);
     logger.debug('SYSTEM', 'Omitted unsupported MCP response content', { purpose });
     return mcpTextResult('The tool returned no readable text.', data.isError === true);
@@ -450,8 +458,30 @@ export function formatWorkerMcpResponse(purpose: McpTextPurpose, payload: unknow
   return formatMcpPayload(purpose, payload);
 }
 
+/** Adds which requested observations did not come back, so a partial answer does not read as a complete one. */
+export function withMissingObservationIds(result: McpTextResult, request: Record<string, unknown>, payload: unknown): McpTextResult {
+  // A limit leaves records out on purpose; those are not missing.
+  if (result.isError || !Array.isArray(request.ids) || request.limit != null) return result;
+  const returned = new Set(rows(payload, 'observations').map(value => Number(record(value).id)));
+  // References that are not local IDs resolve in the worker to an ID the caller has not seen.
+  const missing = [...new Set(request.ids.flatMap(id => /^\s*#?\d+\s*$/.test(String(id)) ? [Number(String(id).replace('#', ''))] : []))]
+    .filter(id => !returned.has(id));
+  if (!missing.length) return result;
+  const note = `Not returned: ${missing.map(id => `#${id}`).join(', ')}. No observation has that ID, or it belongs to another project.`;
+  return { ...result, content: [{ type: 'text', text: note }, ...result.content] };
+}
+
 /** Fits a whole close refusal, and a write guard's reason, which the worker caps at 1,000 characters. */
 const MAX_NOT_SAVED_REASON_CHARS = 1_000;
+
+const VALIDATION_ISSUES_SHOWN = 5;
+
+/** `ids: Array must contain at most 100 element(s)`, from the worker's own argument checks. */
+function validationReasons(issues: unknown): string[] {
+  if (!Array.isArray(issues)) return [];
+  return issues.slice(0, VALIDATION_ISSUES_SHOWN).map(record).filter(issue => typeof issue.message === 'string')
+    .map(issue => [Array.isArray(issue.path) ? issue.path.join('.') : '', issue.message].filter(Boolean).join(': '));
+}
 
 /** Keep actionable HTTP advice, without copying error objects, filters or response metadata.
  *  The one exception is a plain-text `Not saved: ` refusal: one bounded line carries its reason. */
@@ -465,7 +495,8 @@ export function workerFailureText(message: string): string {
     return `Worker request failed (HTTP ${match[1]}).\n${line(refusal, '', 'Not saved: '.length + MAX_NOT_SAVED_REASON_CHARS)}`;
   }
   const payload = record(parseStored(match[2]));
-  const details = [payload.error, payload.fix].filter((value): value is string => typeof value === 'string')
+  const reasons = payload.error === 'ValidationError' ? validationReasons(payload.issues) : [];
+  const details = [reasons.length ? 'Invalid arguments:' : payload.error, ...reasons, payload.fix].filter((value): value is string => typeof value === 'string')
     .map(value => line(value, '', 400)).filter(Boolean);
   return `Worker request failed (HTTP ${match[1]}).${details.length ? `\n${details.join('\n')}` : '\nCheck the arguments and retry.'}`;
 }

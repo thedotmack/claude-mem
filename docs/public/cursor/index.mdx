@@ -59,7 +59,7 @@ The status command shows whether the rule is present and when it was written. Ke
 ## How it works
 
 1. **Hooks** record what the agent does in Cursor.
-2. **Worker** stores those notes on your machine (default `127.0.0.1`, port in `~/.claude-mem/.worker.port`).
+2. **Worker** stores those notes on your machine (default `127.0.0.1`, port in `~/.claude-mem/worker.pid`).
 3. **Next chat** starts with the project timeline. MCP search can fetch full observations.
 4. **Viewer** at the worker URL shows the knowledge base.
 
@@ -75,7 +75,7 @@ Never restart a healthy worker. The note queue sits in memory; a restart drops i
 ## Verify it worked
 
 1. Restart Cursor after install so hooks load.
-2. Health: `curl -s "http://127.0.0.1:${CLAUDE_MEM_WORKER_PORT}/api/health"` (or the port in `~/.claude-mem/.worker.port`).
+2. Health: `curl -s "http://127.0.0.1:$(jq -r .port ~/.claude-mem/worker.pid)/api/health"` (the running worker writes its port to that file).
 3. Do a small unit of work, then open the worker URL. New notes should appear.
 
 ## Troubleshooting

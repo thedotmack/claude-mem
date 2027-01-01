@@ -47,9 +47,9 @@ This is your discovery tool. It finds relevant files AND shows their structure. 
 **Parameters:**
 
 - `query` (string, required) -- What to search for (function name, concept, class name)
-- `path` (string) -- Root directory to search (defaults to cwd)
+- `path` (string) -- Directory, or a single file, to search (defaults to cwd)
 - `max_results` (number) -- Max matching symbols, default 20, max 50
-- `file_pattern` (string, optional) -- Filter to specific files/paths. It is matched against paths below `path`, relative to the searched directory, so with `path="./src"` use `file_pattern="services"`, not the reported `src/services`.
+- `file_pattern` (string, optional) -- Filter to specific files/paths: part of a path, or a glob such as `*.test.ts`. It is matched against paths below `path`, relative to the searched directory, so with `path="./src"` use `file_pattern="services"`, not the reported `src/services`.
 
 ### Step 2: Outline -- Get File Structure
 
@@ -159,10 +159,10 @@ contents outside its language support, use a text-search tool such as `rg`.
 | Python | `.py`, `.pyw`, `.pyi` |
 | Go | `.go` |
 | Rust | `.rs` |
-| Ruby | `.rb` |
+| Ruby | `.rb`, `.rake`, `.gemspec`, `.podspec` |
 | Java | `.java` |
 | C | `.c`, `.h` |
-| C++ | `.cpp`, `.cc`, `.cxx`, `.C`, `.hpp`, `.hh`, `.hxx`, `.H` |
+| C++ | `.cpp`, `.cc`, `.cxx`, `.C`, `.hpp`, `.hh`, `.hxx`, `.H`, `.inl`, `.ipp`, `.tpp`, `.ino` |
 | Delphi / Pascal | `.pas`, `.dpr`, `.dpk`, `.lpr`, `.pp` |
 
 Files with unrecognized extensions do not produce structured symbols for
@@ -181,7 +181,7 @@ can use it.
 
 ### Markdown Special Support
 
-Markdown files (`.md`, `.mdx`) receive special handling beyond the generic plain-text fallback:
+Markdown files (`.md`, `.markdown`, `.mdx`) receive special handling beyond the generic plain-text fallback:
 
 - **`smart_outline`** — extracts headings (`#`, `##`, `###`) as the symbol tree. Use it to navigate long documents without reading the full file.
 - **`smart_search`** — searches within code fences as well as prose, so queries for function names inside ` ```ts ``` ` blocks work as expected.

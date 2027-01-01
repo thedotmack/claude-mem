@@ -338,6 +338,50 @@ describe.skipIf(!vectorAvailable)('hybrid observation search', () => {
     expect(results.map(row => row.id)).toContain(ids.gateway);
   });
 
+  it('keeps quoted phrases and exclusions for observations found by meaning', async () => {
+    const repo = new PostgresObservationRepository(pool);
+    // Nearest first: indexer, gateway, backup.
+    const vector = axis(1);
+    vector[2] = 0.5;
+    vector[3] = 0.25;
+    const search = async (query: string, wholePrompt = false) =>
+      (await repo.search({ projectId, teamId, query, wholePrompt, queryEmbedding: { vector, model: 'test' } })).map(o => o.id);
+
+    expect(await search('hostname -indexer')).toEqual([ids.gateway, ids.backup]);
+    expect(await search('hostname -"custom domain"')).toEqual([ids.indexer, ids.backup]);
+    expect(await search('hostname "custom domain"')).toEqual([ids.gateway]);
+    expect(await search('"domain custom"')).toEqual([]);
+    expect(new Set(await search('"custom domain" or "schema change"'))).toEqual(new Set([ids.gateway, ids.backup]));
+    expect(await search('hostname "the" -the')).toEqual([ids.indexer, ids.gateway, ids.backup]);
+
+    // Plain words, "or" between them included, only rank.
+    expect(new Set(await search('is it gateway or hostname'))).toEqual(new Set([ids.indexer, ids.gateway, ids.backup]));
+    // Quotes and dashes in a whole prompt are prose.
+    expect(await search('it says "connection refused" when I run dig -x', true)).toEqual([ids.indexer, ids.gateway, ids.backup]);
+  });
+
+  it('finds a quoted phrase by meaning when observations without it hold nearer vectors', async () => {
+    const nearer = axis(3);
+    nearer[10] = 0.1;
+    await pool.query(
+      `INSERT INTO observations (id, project_id, team_id, content)
+       SELECT 'without-' || g, $1, $2, 'unrelated row ' || g FROM generate_series(1, 450) AS g`,
+      [projectId, teamId],
+    );
+    await pool.query(
+      `INSERT INTO observation_embeddings (observation_id, project_id, team_id, part, model, embedding)
+       SELECT 'without-' || g, $1, $2, 'narrative', 'test',
+         ('[' || array_to_string(array_fill(0, ARRAY[3]) || 1 || array_fill(0, ARRAY[6])
+           || (0.05 + g * 0.0001) || array_fill(0, ARRAY[373]), ',') || ']')::vector
+       FROM generate_series(1, 450) AS g`,
+      [projectId, teamId],
+    );
+    // No observation holds both "nightly" and the phrase, so no keyword match helps.
+    const results = await new PostgresObservationRepository(pool)
+      .search({ projectId, teamId, query: 'nightly "schema change"', queryEmbedding: { vector: nearer, model: 'test' } });
+    expect(results.map(row => row.id)).toEqual([ids.backup]);
+  });
+
   it('counts rows without vectors from the current model as missing', async () => {
     const embedder = (modelId: string): Embedder => ({ modelId, dims: 384, embed: async texts => texts.map(() => axis(1)) });
     const current = await getVectorSearchStatus(pool, embedder('test'));

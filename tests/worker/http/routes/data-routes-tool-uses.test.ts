@@ -132,6 +132,14 @@ describe('DataRoutes tool_uses (progressive disclosure layer 4)', () => {
       expect(mockGetToolUsesByIds).toHaveBeenCalledWith(['toolu_01', 'toolu_02'], expect.anything());
     });
 
+    it('accepts ids as observations and deep search print them', () => {
+      for (const ids of [['#T7', 'T8', 'toolu_01'], '#T7,T8,toolu_01', '["#T7","T8","toolu_01"]']) {
+        const { req, res } = createMockReqRes({ ids });
+        handler(req as Request, res as Response);
+        expect(mockGetToolUsesByIds).toHaveBeenLastCalledWith([7, 8, 'toolu_01'], expect.anything());
+      }
+    });
+
     it('coerces a comma-separated string', () => {
       const { req, res } = createMockReqRes({ ids: 'toolu_01,toolu_02' });
       handler(req as Request, res as Response);

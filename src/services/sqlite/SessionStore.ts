@@ -1764,7 +1764,7 @@ export class SessionStore {
         c.memory_session_id,
         MIN(c.project),
         MIN(c.created_at),
-        MIN(c.created_at_epoch),
+        MIN(${asMs('c.created_at_epoch')}),
         'completed'
       FROM ${childTable} c
       WHERE c.memory_session_id IS NOT NULL
@@ -4845,6 +4845,20 @@ export class SessionStore {
       .get(sessionDbId, promptNumber, nativePromptId);
   }
 
+  // OpenCode uses the same message ID in live events and the local transcript.
+  // Keep the original row's provenance: a transcript-only prompt is not a live submission.
+  private localOpenCodePrompt(sessionDbId: number, key: string) {
+    return this.db.prepare(`SELECT p.id, p.prompt_number, p.native_prompt_hash
+      FROM user_prompts p JOIN sdk_sessions s ON s.id = p.session_db_id
+      WHERE p.session_db_id = ? AND p.native_prompt_id = ? AND p.origin_device_id IS NULL
+        AND s.platform_source = 'opencode'`).get(sessionDbId, key) as
+      { id: number; prompt_number: number; native_prompt_hash: string | null } | null;
+  }
+
+  private nativePromptHash(text: string): string {
+    return createHash('sha256').update(stripMemoryTags(text).trim()).digest('hex');
+  }
+
   /** The native key claims one prompt atomically, including across worker restarts.
    * Equal text with a different key is a new real turn. No time window applies.
    * It is scoped by the DB session (platform_source + content_session_id).
@@ -4859,11 +4873,13 @@ export class SessionStore {
     const text = normalizeStoredPromptText(promptText);
     // Compare the entire cleaned ask, before storage/HTTP truncation. Equal
     // 4,000-character previews must not hide different bodies on a stale retry.
-    const promptHash = createHash('sha256').update(stripMemoryTags(identityPromptText).trim()).digest('hex');
+    const promptHash = this.nativePromptHash(identityPromptText);
     const result = this.db.transaction(() => {
-      const existing = this.db.prepare(`SELECT id, prompt_number, native_prompt_hash FROM user_prompts
+      const receipt = this.db.prepare(`SELECT id, prompt_number, native_prompt_hash FROM user_prompts
         WHERE session_db_id = ? AND native_prompt_id = ?`).get(sessionDbId, nativePromptId) as
         { id: number; prompt_number: number; native_prompt_hash: string | null } | null;
+      const existing = receipt ?? (nativePromptId.startsWith('msg_')
+        ? this.localOpenCodePrompt(sessionDbId, `transcript:${nativePromptId}`) : null);
       if (existing) {
         if (existing.native_prompt_hash !== promptHash) throw new Error('Native prompt identity was reused with different text');
         return { id: existing.id, promptNumber: existing.prompt_number, duplicate: true };
@@ -4886,7 +4902,8 @@ export class SessionStore {
    * Two copies of one prompt count once:
    * - a re-scan finds the transcript's native key (`transcript:` prefix + the
    *   agent's message id, compared with its SHA-256 by saveNativeUserPrompt);
-   * - a hook-recorded row carries no native key, so it is matched by session,
+   * - an OpenCode hook with a message ID matches that exact message, regardless of time;
+   * - a hook-recorded row without a shared key is matched by session,
    *   stored text (or one of `hookTextVariants`, e.g. a slash command's short
    *   form) and the nearest time within `hookMatchWindowMs`. Each hook row is
    *   claimed by one transcript prompt at most (`claimedHookRowIds`), so a
@@ -4917,9 +4934,25 @@ export class SessionStore {
     // A replay already owns its native row. It must not claim a nearby hook
     // row belonging to another turn; saveNativeUserPrompt below still checks
     // the replay's full-text hash before reporting it as already imported.
-    const alreadyImported = sessionDbId !== undefined && this.db.prepare(`SELECT 1 FROM user_prompts
-      WHERE session_db_id = ? AND native_prompt_id = ?`).get(sessionDbId, nativePromptId);
+    const alreadyImported = sessionDbId !== undefined && this.db.prepare(`SELECT id, native_prompt_hash FROM user_prompts
+      WHERE session_db_id = ? AND native_prompt_id = ?`).get(sessionDbId, nativePromptId) as
+      { id: number; native_prompt_hash: string | null } | null;
+    // Older OpenCode imports omitted line comments. Only accept the reader's
+    // exact old spelling for this transcript ID, never a different live body.
+    if (alreadyImported && platformSource === 'opencode' &&
+      prompt.hookTextVariants?.some(variant => this.nativePromptHash(variant) === alreadyImported.native_prompt_hash)) {
+      return { reason: 'already-imported', promptRowId: alreadyImported.id };
+    }
     if (sessionDbId !== undefined && !alreadyImported) {
+      if (platformSource === 'opencode' && prompt.nativePromptId.startsWith('msg_')) {
+        const live = this.localOpenCodePrompt(sessionDbId, prompt.nativePromptId);
+        if (live) {
+          // A later OpenCode hook can edit the text before the transcript is written.
+          // Match the message ID without replacing what the live hook captured.
+          prompt.claimedHookRowIds.add(live.id);
+          return { reason: 'recorded-by-hook', hookRowId: live.id };
+        }
+      }
       const texts = [text, ...(prompt.hookTextVariants ?? []).map(normalizeStoredPromptText).filter(Boolean)];
       const hookRows = this.db.prepare(`SELECT id, created_at_epoch FROM user_prompts
         WHERE session_db_id = ? AND origin_device_id IS NULL

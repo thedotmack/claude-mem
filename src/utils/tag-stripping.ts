@@ -204,6 +204,12 @@ export function stripMemoryTags(content: string): string {
   return stripTags(content).stripped;
 }
 
+/** A turn is private only when a balanced <private> block was removed and no user text remains. */
+export function stripPromptTags(prompt: string): { stripped: string; isPrivate: boolean } {
+  const { stripped, counts } = stripTags(prompt);
+  return { stripped, isPrivate: counts.private > 0 && stripped === '' };
+}
+
 /**
  * `text` with the balanced blocks of `tagNames` alone removed, by the same
  * scanner as stripTags, and nothing else changed: no trimming, no redaction.

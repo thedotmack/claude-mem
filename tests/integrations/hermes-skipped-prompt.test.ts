@@ -30,8 +30,13 @@ def tool(receipt):
 if args['scenario'] != 'first-skipped':
     p.on_turn_start(1, 'Inspect this project')
     drain()
-duplicate = args['scenario'] == 'duplicate'
-p.on_turn_start(2, 'Inspect this project' if duplicate else '<task-notification>Internal completion</task-notification>')
+duplicate = args['scenario'] in ('duplicate', 'late-duplicate')
+if duplicate:
+    # Same words on a new turn, then a retry of the current or previous turn.
+    p.on_turn_start(2, 'Inspect this project')
+    p.on_turn_start(2 if args['scenario'] == 'duplicate' else 1, 'Inspect this project')
+else:
+    p.on_turn_start(2, '<task-notification>Internal completion</task-notification>')
 tool('duplicate-tool' if duplicate else 'skipped-tool')
 drain()
 if args['scenario'] == 'fresh-turn':
@@ -43,7 +48,7 @@ drain()
 p.shutdown()
 `;
 
-for (const scenario of ['first-skipped', 'skipped-last-turn', 'fresh-turn', 'duplicate']) {
+for (const scenario of ['first-skipped', 'skipped-last-turn', 'fresh-turn', 'duplicate', 'late-duplicate']) {
   it(`honors the worker's skipped prompt acknowledgement (${scenario})`, async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'cmem-hermes-skipped-'));
     const settings = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
@@ -85,12 +90,20 @@ for (const scenario of ['first-skipped', 'skipped-last-turn', 'fresh-turn', 'dup
         stdout: 'pipe', stderr: 'pipe' });
       const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
       expect(exit, stderr).toBe(0);
+      const retry = scenario === 'duplicate' || scenario === 'late-duplicate';
       expect(initReplies.some(reply => reply.skipped === true
-        && reply.reason === (scenario === 'duplicate' ? 'duplicate' : 'internal_protocol'))).toBe(true);
+        && reply.reason === (retry ? 'duplicate' : 'internal_protocol'))).toBe(true);
       const ids = (store.db.query('SELECT tool_use_id FROM tool_uses ORDER BY id').all() as { tool_use_id: string }[])
         .map(row => row.tool_use_id);
       const expected = scenario === 'fresh-turn' ? ['fresh-tool'] : scenario === 'duplicate' ? ['duplicate-tool'] : [];
       expect(ids).toEqual(expected);
+      if (retry) {
+        expect(store.db.query('SELECT prompt_number FROM user_prompts ORDER BY id').all())
+          .toEqual([{ prompt_number: 1 }, { prompt_number: 2 }]);
+        expect(store.db.query('SELECT prompt_number FROM tool_uses').all())
+          .toEqual(scenario === 'duplicate' ? [{ prompt_number: 2 }] : []);
+        expect(initReplies.map(reply => reply.reason === 'duplicate')).toEqual([false, false, true]);
+      }
       expect(requests.filter(path => path === '/api/sessions/observations')).toHaveLength(expected.length);
       expect(requests.filter(path => path === '/api/sessions/summarize')).toHaveLength(expected.length);
       expect(manager.getTotalQueueDepth()).toBe(expected.length * 2);

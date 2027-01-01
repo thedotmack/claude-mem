@@ -38,7 +38,8 @@
  *    does the worker's ingest work itself, as hermes/claude-mem/client.py does:
  *    it derives the project key from git, checks CLAUDE_MEM_EXCLUDED_PROJECTS
  *    before every request, drops CLAUDE_MEM_SKIP_TOOLS tools, skips wholly
- *    private prompts, and posts each prompt as a user_prompt event.
+ *    private prompts, and posts each prompt as a user_prompt event. With
+ *    CLAUDE_MEM_OBSERVER_ENABLED=false it sends no event and no session end.
  */
 
 import { execFileSync } from "node:child_process";
@@ -148,7 +149,8 @@ const REQUEST_TIMEOUT_MS = 5_000;
 
 // Server mode sends events straight to the server, which never runs the
 // worker's ingest gates, so the hook applies them itself (as the Claude Code
-// hooks and the Hermes plugin do): project exclusion and CLAUDE_MEM_SKIP_TOOLS.
+// hooks and the Hermes plugin do): project exclusion, CLAUDE_MEM_SKIP_TOOLS and
+// CLAUDE_MEM_OBSERVER_ENABLED.
 type ServerTarget = {
   mode: "server";
   baseUrl: string;
@@ -157,6 +159,7 @@ type ServerTarget = {
   excludedProjects: string;
   // Lower-cased CLAUDE_MEM_SKIP_TOOLS entries.
   skipTools: Set<string>;
+  captureEnabled: boolean;
 };
 // `token` is the local API token, empty when the worker needs none.
 type RuntimeTarget = { mode: "worker"; baseUrl: string; token: string } | ServerTarget;
@@ -194,6 +197,8 @@ function setting(settings: Record<string, unknown>, key: string, fallback: strin
   const fromFile = settings[key];
   // The worker accepts a numeric JSON port as well as a string.
   if (typeof fromFile === "number" && Number.isFinite(fromFile)) return String(fromFile);
+  // A switch may be saved as a JSON boolean.
+  if (typeof fromFile === "boolean") return String(fromFile);
   // A comma-separated setting may be saved as a JSON list; String() joins it with commas.
   if (Array.isArray(fromFile)) return String(fromFile) || fallback;
   return typeof fromFile === "string" && fromFile ? fromFile : fallback;
@@ -265,6 +270,7 @@ function resolveRuntime(): RuntimeTarget {
         projectId,
         excludedProjects: setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", ""),
         skipTools,
+        captureEnabled: setting(settings, "CLAUDE_MEM_OBSERVER_ENABLED", "true") !== "false",
       };
     }
   }
@@ -272,12 +278,20 @@ function resolveRuntime(): RuntimeTarget {
   return { mode: "worker", baseUrl, token: resolveWorkerToken(settings, baseUrl) };
 }
 
+/** normalizePath of src/utils/project-filter.ts: forward slashes, and none at the end except in `/` and `C:/`. */
+function normalizePath(path: string): string {
+  const forward = path.replace(/\\/g, "/");
+  if (/^\/+$/.test(forward)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(forward)) return `${forward.slice(0, 2)}/`;
+  return forward.replace(/\/+$/, "");
+}
+
 /** Port of the worker's glob (src/utils/project-filter.ts globToRegex). Keep the two in step. */
 function globToRegex(pattern: string, ignoreCase: boolean): RegExp {
   let expanded = pattern.replace(/\\/g, "/");
   if (expanded === "~") expanded = homedir();
   else if (expanded.startsWith("~/")) expanded = join(homedir(), expanded.slice(2));
-  expanded = expanded.replace(/\\/g, "/");
+  expanded = normalizePath(expanded);
   const regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>")
     .replace(/\*\*/g, "<<<GLOBSTAR>>>")
@@ -296,17 +310,16 @@ function globToRegex(pattern: string, ignoreCase: boolean): RegExp {
  */
 function isProjectExcluded(cwd: string, patterns: string): boolean {
   if (!cwd || !patterns.trim()) return false;
-  const path = cwd.replace(/\\/g, "/");
+  const path = normalizePath(cwd);
   const name = projectLabelFromCwd(path);
   const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(path);
   for (const raw of patterns.split(",")) {
-    const pattern = raw.trim();
+    const pattern = normalizePath(raw.trim());
     if (!pattern) continue;
     try {
       const regex = globToRegex(pattern, ignoreCase);
       if (regex.test(path) || regex.test(name)) return true;
-      if (pattern.replace(/\\/g, "/").endsWith("/**")
-        && globToRegex(pattern.slice(0, -3), ignoreCase).test(path.replace(/\/+$/, ""))) return true;
+      if (pattern.endsWith("/**") && globToRegex(pattern.slice(0, -3), ignoreCase).test(path)) return true;
     } catch {
       continue; // an invalid pattern excludes nothing, as in the worker
     }
@@ -437,6 +450,8 @@ interface OmpSession {
   // resolves true once the runtime recorded that prompt. Observations and the
   // summary wait on it so they land after the prompts they belong to.
   lastInit?: Promise<boolean>;
+  // The last reply to a prompt the runtime recorded, sent at summarize.
+  reply?: Promise<string>;
   // All observations dispatched for this identity, including HTTP still in flight.
   observations?: Promise<void>;
   // The runtime recorded at least one prompt for this id (finalize needs one).
@@ -468,7 +483,6 @@ interface RuleQuery {
 }
 
 let session: OmpSession | undefined;
-let lastAssistant = ""; // captured on agent_end, sent at summarize
 
 function newSession(): OmpSession {
   session = { id: `omp-${process.pid}-${randomUUID()}`, anchored: false, excluded: false };
@@ -649,15 +663,16 @@ function post(rt: RuntimeTarget, path: string, body: unknown): Promise<void> {
 /**
  * Record one user prompt for `target`. Every prompt posts init, so prompts 2+
  * are recorded too (the worker de-duplicates a repeated prompt; the server's
- * /v1/sessions/start is idempotent on externalSessionId). Each init waits for
- * the previous one, so overlapping prompts reach the runtime in order and
- * finalize, which waits for the chain's tail, covers all of them. A failed
+ * /v1/sessions/start is idempotent on externalSessionId). The worker files a
+ * tool result under the current prompt at ingest. Wait for the preceding init
+ * and its already dispatched tools before moving that pointer. A failed
  * init is counted by the breaker, and a later prompt simply tries again.
  */
 function sendPrompt(target: OmpSession, cwd: string | undefined, prompt: string): void {
   const telemetryPromptEpochMs = Date.now();
   if (cwd) target.cwd = cwd;
-  target.lastInit = (target.lastInit ?? Promise.resolve(true)).then(
+  // Snapshot both promises now. Later results wait on this init themselves.
+  target.lastInit = Promise.all([target.lastInit, target.observations]).then(
     () => recordPrompt(target, cwd, prompt, telemetryPromptEpochMs),
   );
 }
@@ -703,6 +718,7 @@ async function recordPrompt(
       // The session row exists now, so finalize must end it even if the
       // prompt event below fails.
       target.anchored = true;
+      if (!rt.captureEnabled) return true;
       // Starting a session is idempotent and keeps only the first prompt, so
       // every prompt is also its own event. generate=false: recording a prompt
       // must not start server-side inference.
@@ -729,7 +745,10 @@ async function recordPrompt(
     if (cwd) body.cwd = cwd;
     const r = await postJson(rt, "/api/sessions/init", body);
     const reply = (await r.json()) as { skipped?: boolean; reason?: unknown } | null;
-    target.rulesAllowed = reply?.reason !== "private" && (!reply?.skipped || reply.reason === "duplicate");
+    // Only a duplicate refers to a recorded prompt. Other skips, including
+    // protocol-only notifications, must not contribute tools or a closing reply.
+    const recorded = reply?.reason !== "private" && (!reply?.skipped || reply.reason === "duplicate");
+    target.rulesAllowed = recorded;
     onOk();
     target.runtime = rt;
     // An excluded checkout is skipped before any session row exists.
@@ -737,9 +756,7 @@ async function recordPrompt(
       target.excluded = true;
       return false;
     }
-    // A wholly private prompt is not recorded here either: as in server mode,
-    // it anchors nothing, and its tool calls and closing reply stay back.
-    if (reply?.reason === "private") return false;
+    if (!recorded) return false;
     target.anchored = true;
     return true;
   } catch {
@@ -753,7 +770,8 @@ async function finalizeServerSession(
   target: OmpSession,
   assistantMessage: string,
 ): Promise<void> {
-  if (breakerOpen()) return;
+  // Ending the session starts a summary, so it is left open.
+  if (!rt.captureEnabled || breakerOpen()) return;
   if (serverExcludes(rt, target.cwd)) {
     target.excluded = true;
     return;
@@ -804,14 +822,16 @@ async function finalizeServerSession(
 // init and all dispatched observations, so the summary cannot overtake them; a session
 // with no recorded prompt (every init failed, or the checkout is excluded) is
 // left alone.
-function finalize(target: OmpSession | undefined, assistantMessage: string): void {
+function finalize(target: OmpSession | undefined): void {
   if (!target) return;
-  void Promise.all([target.lastInit ?? Promise.resolve(false), target.observations]).then(([lastRecorded]) => {
+  void Promise.all([
+    target.lastInit ?? Promise.resolve(false), target.reply, target.observations,
+  ]).then(([lastRecorded, reply = ""]) => {
     if (!target.anchored || target.excluded) return;
     const rt = target.runtime ?? runtime();
     // When the last prompt was not recorded (wholly private, or its send
     // failed) its closing reply is dropped too; the session still ends.
-    const closingReply = lastRecorded ? assistantMessage : "";
+    const closingReply = lastRecorded ? reply : "";
     if (rt.mode === "server") return finalizeServerSession(rt, target, closingReply);
     // No enqueue time: it would place the summary on a private last prompt and
     // drop it, losing the earlier public work.
@@ -855,10 +875,9 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
       && typeof currentFile === "string" && currentFile !== ""
       && resolve(previousFile) === resolve(currentFile)
     ) return;
-    finalize(session, lastAssistant);
+    finalize(session);
     newSession();
     runtimeTarget = undefined;
-    lastAssistant = "";
   };
   pi.on("session_switch", switchSession);
   pi.on("session_branch", switchSession);
@@ -868,17 +887,16 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   // ending, then rotate the id. The next before_agent_start inits the new id
   // with the post-compact prompt.
   pi.on("session_compact", async () => {
-    finalize(session, lastAssistant);
-    newSession();
-    // lastAssistant belongs to the logical session that just ended, so a
-    // compact followed directly by session_shutdown must not attribute the
-    // pre-compaction response to the replacement id.
-    lastAssistant = "";
+    const turn = session?.lastInit;
+    finalize(session);
+    // OMP also compacts in the middle of a turn. What is left of that turn still
+    // belongs to its prompt, so it stays back when the prompt was not recorded.
+    newSession().lastInit = turn;
   });
 
   // /clear resets context in place without changing session id, file, or
   // history. Drop cached injected context and turn rules so the next turn
-  // fetches fresh memory without rotating contentSessionId. Keep lastAssistant:
+  // fetches fresh memory without rotating contentSessionId. Keep the reply:
   // the same session is finalized later and its summary needs the last reply.
   pi.on("session_clear", async () => {
     if (session) {
@@ -941,7 +959,7 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
           target.excluded = true;
           return;
         }
-        if (serverSkipsTool(rt, toolName, nativeToolName)) return;
+        if (!rt.captureEnabled || serverSkipsTool(rt, toolName, nativeToolName)) return;
         const payload: Record<string, unknown> = {
           tool_name: toolName,
           tool_input: stripPrivateFromValue(toolInput),
@@ -980,10 +998,16 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
     target.observations = Promise.all([target.observations, observation]).then(() => {});
   });
 
-  // agent_end: remember the last assistant message so summarize has an anchor.
-  // (fires every prompt loop; just overwrites — cheap)
+  // agent_end: remember the last assistant message so summarize has an anchor
+  // (fires every prompt loop). A reply counts only when its own prompt was
+  // recorded: the session can end before the next prompt has a reply, and the
+  // one to a private prompt must not be sent in its place.
   pi.on("agent_end", async event => {
-    if (Array.isArray(event?.messages)) lastAssistant = lastMessageText(event.messages, "assistant");
+    const target = session;
+    if (!target || !Array.isArray(event?.messages)) return;
+    const text = lastMessageText(event.messages, "assistant");
+    target.reply = Promise.all([target.lastInit, target.reply])
+      .then(([recorded, earlier = ""]) => (recorded ? text : earlier));
   });
 
   // Take one snapshot per logical session. Moving it before each new prompt or
@@ -1069,12 +1093,11 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   });
 
   // session_shutdown: finalize the claude-mem session and drop in-memory state.
-  // finalize captures the session and assistant message before the reset
-  // below: its detached chain runs after this handler has cleared them.
+  // finalize captures the session before the reset below: its detached chain
+  // runs after this handler has cleared it.
   pi.on("session_shutdown", async () => {
-    finalize(session, lastAssistant);
+    finalize(session);
 
     session = undefined;
-    lastAssistant = "";
   });
 }

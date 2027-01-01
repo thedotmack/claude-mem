@@ -107,7 +107,7 @@ Use the `$WORKER_PORT` snippet above.
 
 ### Step 2 — Prove worker health (prefer `/api/health`)
 
-Prefer `GET /api/health`; also accept the viewer alias `GET /health`. The public worker docs still show `GET /health` and a `port` field — both are stale. Health does **not** return a port; use `GET /api/stats` (`worker.port`) if you need it.
+Prefer `GET /api/health`; also accept the viewer alias `GET /health`. Health does **not** return a port; use `GET /api/stats` (`worker.port`) if you need it.
 
 ```bash
 curl -sS "http://127.0.0.1:${WORKER_PORT}/api/health" || curl -sS "http://127.0.0.1:${WORKER_PORT}/health"

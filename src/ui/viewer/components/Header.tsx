@@ -7,14 +7,18 @@ import { useAppearance } from '../hooks/useAppearance';
 import { APPEARANCE_WORDS, PALETTE_THEMES, THEME_PRESETS, THEME_PRESET_LABELS } from '../../theme-appearance';
 import { useSpinningFavicon } from '../hooks/useSpinningFavicon';
 import { formatStarCount, useGitHubStars } from '../hooks/useGitHubStars';
+import { useUpdateCheck } from '../hooks/useUpdateCheck';
+import { CLAUDE_MEM_FEEDBACK_URL } from '../../update-check-contract';
 import { PRO_TRIAL_PITCH, PRO_TRIAL_SHORT, PRO_TRIAL_URL, TEAMBRAIN_PITCH, TEAMBRAIN_START_URL } from '../constants/promo';
 import { formatCount } from '../utils/formatters';
 import { logsHash, settingsHash } from '../utils/memory-route';
 import { BrandMark } from './BrandMark';
 import { MenuButton, MenuGroup, MenuItem, MenuLink, MenuRadioItem, MenuSeparator } from './MenuButton';
+import { UpdateCheckDialog } from './UpdateCheckDialog';
 import {
   BookIcon, BookMarkedIcon, DiscordIcon, GalleryVerticalEndIcon, GearIcon, GlobeIcon, HelpIcon, HouseIcon, LayersIcon,
-  LibraryIcon, ListChecksIcon, MoreHorizontalIcon, SearchIcon, SparkleIcon, StarIcon, TerminalIcon, UsersIcon, XLogoIcon,
+  LibraryIcon, ListChecksIcon, MessageSquareIcon, MoreHorizontalIcon, RefreshIcon, SearchIcon, SparkleIcon, StarIcon,
+  TerminalIcon, UsersIcon, XLogoIcon,
 } from './icons';
 
 /** Each place's mark in the phone's bottom bar: My Work's own (src/ui/my-work/src/components/app-bar.tsx PLACE_ICON). */
@@ -164,10 +168,23 @@ export function Header({
   useSpinningFavicon(isProcessing);
   // The star count is only seen inside the "…" menu, so GitHub is asked once, when the menu first opens.
   const [starsWanted, setStarsWanted] = React.useState(false);
+  const [updateDialogOpen, setUpdateDialogOpen] = React.useState(false);
+  const updateCheck = useUpdateCheck();
   const github = useGitHubStars('thedotmack', 'claude-mem', starsWanted);
   const starTitle = github.stars !== null
     ? interpolate(t('Star us on GitHub ({count} stars)'), { count: formatCount(github.stars) })
     : t('Star us on GitHub');
+  const openUpdateDialog = () => {
+    setUpdateDialogOpen(true);
+    void updateCheck.check(false);
+  };
+  const updateMenuHint = updateCheck.state.result
+    ? (
+      <span className={`tabular${updateCheck.state.result.updateAvailable ? ' update-hint-new' : ''}`}>
+        v{updateCheck.state.result.latestVersion}
+      </span>
+    )
+    : undefined;
 
   const more = (
     <MenuButton
@@ -189,6 +206,8 @@ export function Header({
           )}
           <MenuSeparator />
           <MenuLink href="https://docs.claude-mem.ai" icon={<BookIcon />} onSelect={() => close()}>{t('Documentation')}</MenuLink>
+          <MenuLink href={CLAUDE_MEM_FEEDBACK_URL} icon={<MessageSquareIcon />} onSelect={() => close()}>{t('Send feedback')}</MenuLink>
+          <MenuItem icon={<RefreshIcon />} hint={updateMenuHint} onSelect={() => { close(); openUpdateDialog(); }}>{t('Check for updates')}</MenuItem>
           <MenuLink href="https://x.com/Claude_Memory" icon={<XLogoIcon />} onSelect={() => close()}>{t('Follow us on X')}</MenuLink>
           <MenuLink href="https://discord.gg/J4wttp9vDu" icon={<DiscordIcon />} onSelect={() => close()}>{t('Join our Discord community')}</MenuLink>
           <MenuLink href={github.repoUrl} icon={<StarIcon />} title={starTitle} onSelect={() => close()}
@@ -237,5 +256,16 @@ export function Header({
     </MenuButton>
   );
 
-  return <BarFrame more={more} />;
+  return (
+    <>
+      <BarFrame more={more} />
+      {updateDialogOpen && (
+        <UpdateCheckDialog
+          state={updateCheck.state}
+          onCheckAgain={() => { void updateCheck.check(true); }}
+          onClose={() => setUpdateDialogOpen(false)}
+        />
+      )}
+    </>
+  );
 }

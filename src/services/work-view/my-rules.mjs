@@ -4,7 +4,7 @@
 // project, one task per rule ("Rule: <ruleId>"). Rows are append-only and the
 // latest write wins, so they sync like any other work state. No new table.
 import { createHash } from 'node:crypto';
-import { filePatterns, ruleActionKey } from './rule-files.mjs';
+import { filePatterns, ruleActionKey, thenAfterWhen } from './rule-files.mjs';
 
 export const MY_RULES_LIST = 'my-rules';
 export const RULE_TASK_PREFIX = 'Rule: ';
@@ -553,7 +553,6 @@ function strength(rule, now) {
 }
 
 const SET_BY_ORDER = { owner: 0, approved: 1 };
-const lowerFirst = (value) => value.charAt(0).toLowerCase() + value.slice(1);
 
 /**
  * Rules the owner set or approved that are on, as the Markdown file Claude Code imports.
@@ -581,7 +580,7 @@ export function renderRulesFile(rules, now = Date.now(), { importLine } = {}) {
   for (const scope of ordered) {
     lines.push('', `## ${scope.tier === 'project' ? `In ${scope.name}` : scope.tier === 'situation' ? scope.name : 'Everywhere'}`, '');
     scope.rules.sort((a, b) => SET_BY_ORDER[a.setBy] - SET_BY_ORDER[b.setBy] || strength(b, now) - strength(a, now));
-    for (const rule of scope.rules) lines.push(rule.when ? `- When ${rule.when}: ${lowerFirst(rule.then)}` : `- ${rule.then}`);
+    for (const rule of scope.rules) lines.push(rule.when ? `- When ${rule.when}: ${thenAfterWhen(rule.then)}` : `- ${rule.then}`);
   }
   if (importLine) lines.push('', importLine);
   return { markdown: `${lines.join('\n')}\n`, approvedCount: loaded.length };

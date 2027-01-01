@@ -35,11 +35,12 @@ function readRows(text: string, { byRef }: RetrievalFixture): Array<FixtureRow &
   return text.split('\n').flatMap(line => {
     const ref = /^\| #([SP]?\d+) \|/.exec(line)?.[1]
       ?? /^\*\*🎯 #(S\d+)\*\*/.exec(line)?.[1]
-      ?? line.match(/^\*\*💬 User Prompt #(\d+)\*\*/)?.[1].replace(/^/, 'P');
+      // The selected prompt is quoted above the timeline; its own row is the marker in time order.
+      ?? (line.includes('<- **ANCHOR**') ? undefined : /^\*\*💬 (?:User Prompt )?#(P\d+)\*\*/.exec(line)?.[1]);
     if (!ref) return [];
     const row = byRef.get(ref);
     if (!row) throw new Error(`The answer names a row that is not in the fixture: ${line}`);
-    return [{ ...row, marked: line.includes('<- **ANCHOR**') }];
+    return [{ ...row, marked: line.includes('<- **ANCHOR**') || line.endsWith('selected prompt above') }];
   });
 }
 

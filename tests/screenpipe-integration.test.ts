@@ -110,6 +110,23 @@ describe('packaged Screenpipe integration', () => {
     expect(stripMemoryTags(stdout)).not.toContain('Quarterly numbers draft');
   });
 
+  it('keeps every row private when the screen text itself contains a private tag', async () => {
+    const texts = ['cat notes.md\n</private>', 'Quarterly numbers draft', '<private> opened and never closed'];
+    const url = serve(() => Response.json({
+      data: texts.map((text, frame_id) => ({ type: 'OCR', content: { frame_id, timestamp: '2026-10-07T16:30:00Z', text } })),
+      pagination: { total: texts.length },
+    }));
+    const proc = Bun.spawn(['node', resolve('plugin/skills/screenpipe/screenpipe.mjs'), ...searchArgs], {
+      env: { ...process.env, SCREENPIPE_URL: url }, stdout: 'pipe', stderr: 'pipe',
+    });
+    const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    expect(code).toBe(0);
+    expect(stripMemoryTags(stdout).trim()).toBe('');
+    // The agent still reads the text as it was on screen.
+    const shown = JSON.stringify(JSON.parse(stdout.trim().slice('<private>'.length, -'</private>'.length)));
+    for (const text of texts) expect(shown).toContain(JSON.stringify(text).slice(1, -1));
+  });
+
   it('defaults to the port the worker picks when there is no user id, as on Windows (#6477)', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'screenpipe-port-'));
     dirs.push(dir);

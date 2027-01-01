@@ -101,5 +101,14 @@ browserIt('Copy link gives an address that opens that record, whatever was filte
     expect(await page.evaluate(`document.querySelector('.mem-record-details').textContent`)).toContain('Kept for a year');
     // The address still names the record, so a reload opens it again.
     expect(await page.evaluate('location.hash')).toBe(new URL(link).hash);
+
+    // Both links search for #7. Only the record to open changes, including on Back and Forward.
+    const expanded = `document.querySelector('.mem-record-row[aria-expanded=true] .mem-row-title')?.textContent`;
+    await page.evaluate(`location.hash = '#/?find=%237&open=prompt-7'`);
+    await until(page, `${expanded} === 'Prompt seven'`, 'the linked prompt with the same id');
+    await page.evaluate('history.back()');
+    await until(page, `${expanded} === 'Older decision'`, 'the linked observation after Back');
+    await page.evaluate('history.forward()');
+    await until(page, `${expanded} === 'Prompt seven'`, 'the linked prompt after Forward');
   });
 }, 60_000);

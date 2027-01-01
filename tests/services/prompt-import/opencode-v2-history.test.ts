@@ -76,6 +76,32 @@ it('imports V1 history when the session_message projection exists without sessio
   }
 });
 
+it('matches V1 user comments without importing attachment expansions or invalidating older imports', async () => {
+  const f = fixture();
+  try {
+    f.database.exec(`CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT);
+      CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT, data TEXT);
+      INSERT INTO session VALUES ('root', '/owned/legacy', NULL);`);
+    for (const id of ['msg_old', 'msg_live', 'msg_new']) {
+      f.database.run('INSERT INTO message VALUES (?, ?, ?, ?)', [id, 'root', NOW - 1000, '{"role":"user"}']);
+      const parts = [{ text: 'review' }, { text: 'ignored context', ignored: true }, { text: 'file contents', synthetic: true },
+        { text: 'line comment', synthetic: true, metadata: { opencodeComment: { path: 'README.md' } } }];
+      parts.forEach((part, i) => f.database.run('INSERT INTO part VALUES (?, ?, ?)',
+        [id + i, id, JSON.stringify({ type: 'text', ...part })]));
+    }
+    const session = f.store.createSDKSession('root', 'repo', 'review', undefined, 'opencode');
+    f.store.saveNativeUserPrompt('root', session, 'transcript:msg_old', 'review');
+    f.store.saveNativeUserPrompt('root', session, 'msg_live', 'review\nline comment');
+    const result = await f.setup();
+    expect(result.agents.find(agent => agent.id === 'opencode')).toMatchObject({ fromMemory: 1, fromTranscripts: 2 });
+    expect(result.added).toBe(1);
+    expect(f.store.db.query('SELECT prompt_text FROM user_prompts ORDER BY id').all()).toEqual([
+      { prompt_text: 'review' }, { prompt_text: 'review\nline comment' }, { prompt_text: 'review\nline comment' },
+    ]);
+  } finally { f.close(); }
+});
+
 it('imports current V2 typed prompts and usage through SetupScan without changing native history', async () => {
   const f = fixture();
   try {

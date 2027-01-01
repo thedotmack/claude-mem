@@ -19,11 +19,17 @@
  */
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 /** What the person wrote for "observe for"; kept short so it cannot crowd out the chat. */
-export const MAX_FOCUS_CHARS = 500;
+const MAX_FOCUS_CHARS = 500;
+
+/** A focus note cut to the limit, never through the middle of an emoji. */
+export function shortenFocus(focus: string): string {
+  return retainTextHeadTail(focus, MAX_FOCUS_CHARS, 0).head;
+}
 
 export interface ChatChoice {
   observe: boolean;
@@ -53,11 +59,11 @@ export function parseSelection(raw: unknown): MacSelectionFile {
   const file = emptySelection();
   if (!raw || typeof raw !== 'object') return file;
   const input = raw as Partial<MacSelectionFile>;
-  if (typeof input.defaultFocus === 'string') file.defaultFocus = input.defaultFocus.slice(0, MAX_FOCUS_CHARS);
+  if (typeof input.defaultFocus === 'string') file.defaultFocus = shortenFocus(input.defaultFocus);
   if (input.chats && typeof input.chats === 'object') {
     for (const [guid, choice] of Object.entries(input.chats)) {
       if (!guid || !choice || typeof choice !== 'object') continue;
-      const focus = typeof choice.focus === 'string' ? choice.focus.slice(0, MAX_FOCUS_CHARS) : undefined;
+      const focus = typeof choice.focus === 'string' ? shortenFocus(choice.focus) : undefined;
       const selectionId = typeof choice.selectionId === 'string' && choice.selectionId.length <= 128 ? choice.selectionId : undefined;
       const since = choice.observedSince;
       const observedSince = typeof since === 'number' && Number.isSafeInteger(since) && since >= 0 ? since : undefined;

@@ -14,6 +14,11 @@ describe('stripNul', () => {
     expect(stripNul({ s: literal })).toEqual({ s: literal });
   });
 
+  it('replaces half of a surrogate pair, which jsonb refuses, and keeps whole characters', () => {
+    expect(stripNul({ stdout: 'cut \ud83d', stderr: '\ude80 rest', whole: '🚀 家' }))
+      .toEqual({ stdout: 'cut \ufffd', stderr: '\ufffd rest', whole: '🚀 家' });
+  });
+
   it('runs before tag stripping, so a NUL-split <private> tag is still removed', () => {
     const payload = { stdout: 'ok <priv\u0000ate>secret</priv\u0000ate> end' };
     const stored = JSON.stringify(stripMemoryTagsFromJsonStrings(stripNul(payload)));

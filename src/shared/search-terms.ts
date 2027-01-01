@@ -36,9 +36,23 @@ function* keywordRuns(query: string, pattern: RegExp): Generator<string> {
   }
 }
 
-function distinctTerms(query: string, pattern: RegExp, limit: number): string[] {
+// Quotes, brackets and sentence marks around a word, ASCII or full-width. Other marks can belong to the word:
+// .env, --force, @scope, C#, 50%. The lookbehind lets a long run of marks be read once.
+const WORD_MARKS = '"\'`,;:!?<>\\p{Ps}\\p{Pe}\\p{Pi}\\p{Pf}、。，．；：！？…·・';
+const MARKS_AROUND_WORD = new RegExp(`^[${WORD_MARKS}]+|(?<![.${WORD_MARKS}])[.${WORD_MARKS}]+$`, 'gu');
+const ONLY_PUNCTUATION = /^\p{P}*$/u;
+
+/** FTS5 indexes no punctuation, so a word is found with or without it. Match words the same way here. */
+function* withoutPunctuation(runs: Iterable<string>): Generator<string> {
+  for (const run of runs) {
+    const word = run.replace(MARKS_AROUND_WORD, '');
+    if (!ONLY_PUNCTUATION.test(word) || LIKE_METACHARACTER.test(word)) yield word;
+  }
+}
+
+function distinctTerms(runs: Iterable<string>, limit: number): string[] {
   const terms = new Set<string>();
-  for (const term of keywordRuns(query, pattern)) {
+  for (const term of runs) {
     terms.add(term);
     if (limit >= 0 && terms.size >= limit) break;
   }
@@ -47,7 +61,7 @@ function distinctTerms(query: string, pattern: RegExp, limit: number): string[] 
 
 export function serverSearchTokens(query: string, limit = Infinity) {
   const scriptQuery = UNSEGMENTED_SCRIPT.test(query);
-  return distinctTerms(query, SERVER_TOKEN, limit).map(literal => ({
+  return distinctTerms(keywordRuns(query, SERVER_TOKEN), limit).map(literal => ({
     literal,
     substring: UNSEGMENTED_SCRIPT.test(literal) || (scriptQuery && LIKE_METACHARACTER.test(literal)),
   }));
@@ -55,5 +69,7 @@ export function serverSearchTokens(query: string, limit = Infinity) {
 
 export const MAX_SUBSTRING_TERMS = 500;
 export function substringTerms(query: string, limit = MAX_SUBSTRING_TERMS): string[] {
-  return distinctTerms(query, UNSEGMENTED_RUN, limit);
+  const terms = distinctTerms(withoutPunctuation(keywordRuns(query, UNSEGMENTED_RUN)), limit);
+  // A query of punctuation alone is matched as it was typed.
+  return terms.length > 0 ? terms : distinctTerms(keywordRuns(query, UNSEGMENTED_RUN), limit);
 }

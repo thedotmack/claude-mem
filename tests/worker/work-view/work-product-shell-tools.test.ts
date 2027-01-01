@@ -46,8 +46,26 @@ test('a branch, commit, push and pull request are the same work product whicheve
   expect(recorded(calls('PowerShell'))).toEqual(expected);
   expect(recorded(calls('run_command', 'command', true))).toEqual(expected);
   expect(recorded(calls('exec_command', 'cmd', true))).toEqual(expected);
+  expect(recorded(calls('exec', 'command', true), 'openclaw')).toEqual(expected);
+  expect(recorded(calls('execute_pwsh', 'command', true), 'kiro')).toEqual(expected);
+  const respond = (toolName: string, wrap: (output: string) => unknown) =>
+    calls(toolName, 'command', true).map(call => ({ ...call, response: wrap(call.response as string) }));
+  expect(recorded(respond('run_shell_command', output => ({ llmContent: `Output: ${output}`, returnDisplay: output })), 'qwen-code')).toEqual(expected);
+  expect(recorded(respond('terminal', output => JSON.stringify({ output, exit_code: 0, error: null })), 'hermes')).toEqual(expected);
   // Another tool that happens to carry a command field ran no shell.
   expect(recorded(calls('mcp__ci__run_job'))).toEqual([]);
+});
+
+test('a Hermes push that failed without a report is not a push', () => {
+  const push = (exit_code: number) => recorded([{ toolName: 'terminal', input: { command: 'git push -q -u origin fix/login' },
+    response: JSON.stringify({ output: '', exit_code, error: null }) }], 'hermes').map(({ title }) => title);
+  expect(push(0)).toEqual(['fix/login']);
+  expect(push(128)).toEqual([]);
+});
+
+test('a title from Kiro on Windows is read with PowerShell quoting', () => {
+  const [product] = recorded([{ toolName: 'execute_pwsh', input: { command: `gh pr create --title 'Don''t log out' --body x` }, response: OPENED }], 'kiro');
+  expect(product.title).toBe("Don't log out");
 });
 
 test('commands chained in a PowerShell block keep their products', () => {

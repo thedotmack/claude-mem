@@ -30,6 +30,8 @@ import urllib.request
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 PLATFORM_SOURCE = "hermes"
+# The names other agents use for these tools. The worker matches CLAUDE_MEM_SKIP_TOOLS against both.
+_COMMON_TOOL_NAMES = {"terminal": "bash", "read_file": "read", "write_file": "write", "patch": "edit"}
 _PREFIXES = ("CLAUDE_MEM_",)
 MAX_TOOL_RESPONSE = 1000
 WRITE_TIMEOUT_S = 5.0
@@ -154,8 +156,11 @@ def setting(settings: Dict[str, Any], key: str, default: str = "",
         value = settings.get(name)
         if isinstance(value, str) and value.strip():
             return value.strip()
+        # A switch may be saved as a JSON boolean.
+        if isinstance(value, bool):
+            return str(value).lower()
         # The worker accepts a numeric JSON port as well as a string.
-        if isinstance(value, int) and not isinstance(value, bool):
+        if isinstance(value, int):
             return str(value)
         # A comma-separated setting may be saved as a JSON list.
         if isinstance(value, list):
@@ -165,8 +170,20 @@ def setting(settings: Dict[str, Any], key: str, default: str = "",
     return default
 
 
+def _normalize_path(path: str) -> str:
+    """normalizePath of src/utils/project-filter.ts: forward slashes, and none at
+    the end except in `/` and `C:/`."""
+    forward = path.replace("\\", "/")
+    root = re.fullmatch(r"((?:[A-Za-z]:)?/)/*", forward)
+    return root.group(1) if root else forward.rstrip("/")
+
+
 def _glob_regex(pattern: str, ignore_case: bool) -> "re.Pattern[str]":
-    expanded = os.path.expanduser(pattern.replace("\\", "/")).replace("\\", "/")
+    expanded = pattern.replace("\\", "/")
+    if expanded.startswith("~"):
+        # The worker joins the home folder and the rest, which also folds a doubled slash.
+        expanded = os.path.normpath(os.path.expanduser(expanded))
+    expanded = _normalize_path(expanded)
     regex = re.sub(r"[.+^${}()|\[\]\\]", lambda m: "\\" + m.group(0), expanded)
     # A complete `**/` segment also matches no directory.
     regex = re.sub(r"(^|/)\*\*(?=/)", "\\1\1", regex)
@@ -181,18 +198,17 @@ def is_project_excluded(cwd: str, patterns: str) -> bool:
     `dir/**` also covers `dir` itself, and Windows drive paths ignore case."""
     if not cwd or not patterns or not patterns.strip():
         return False
-    path = cwd.replace("\\", "/")
+    path = _normalize_path(cwd)
     name = path.rstrip("/").rsplit("/", 1)[-1]
     ignore_case = re.match(r"[A-Za-z]:(?:/|$)", path) is not None
-    for pattern in (p.strip() for p in patterns.split(",")):
+    for pattern in (_normalize_path(p.strip()) for p in patterns.split(",")):
         if not pattern:
             continue
         try:
             regex = _glob_regex(pattern, ignore_case)
             if regex.fullmatch(path) or regex.fullmatch(name):
                 return True
-            if (pattern.replace("\\", "/").endswith("/**")
-                    and _glob_regex(pattern[:-3], ignore_case).fullmatch(path.rstrip("/"))):
+            if pattern.endswith("/**") and _glob_regex(pattern[:-3], ignore_case).fullmatch(path):
                 return True
         except re.error:
             continue
@@ -288,7 +304,7 @@ class Config:
 
     def __init__(self, worker_base: str, server_url: str = "", api_key: str = "",
                  project_id: str = "", excluded_projects: str = "", skip_tools: str = "",
-                 token: str = "") -> None:
+                 token: str = "", capture_enabled: bool = True) -> None:
         self.worker_base = worker_base
         self.worker_token = token
         self.server_url = server_url.rstrip("/")
@@ -297,6 +313,11 @@ class Config:
         self.excluded_projects = excluded_projects
         # The worker drops these at ingest; the hosted path has to drop them here.
         self.skip_tools = {t.strip().lower() for t in skip_tools.split(",") if t.strip()}
+        # Likewise CLAUDE_MEM_OBSERVER_ENABLED: when off, the server gets no event and no session end.
+        self.capture_enabled = capture_enabled
+
+    def skips_tool(self, tool_name: str) -> bool:
+        return tool_name.lower() in self.skip_tools or _COMMON_TOOL_NAMES.get(tool_name) in self.skip_tools
 
     @property
     def server(self) -> bool:
@@ -326,7 +347,8 @@ class Config:
         # three settings falls back to the worker.
         return cls(worker_base, pick("CLAUDE_MEM_SERVER_URL"), pick("CLAUDE_MEM_SERVER_API_KEY"),
                    pick("CLAUDE_MEM_SERVER_PROJECT_ID"), excluded,
-                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ), token)
+                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ), token,
+                   setting(settings, "CLAUDE_MEM_OBSERVER_ENABLED", "true", environ) != "false")
 
 
 class Breaker:
@@ -427,6 +449,16 @@ def text_of(value: Any) -> str:
         return str(value)
 
 
+def is_failed_result(value: Any) -> bool:
+    """Hermes tools report a failure as JSON text with a non-empty `error`."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return False
+    return isinstance(value, dict) and bool(value.get("error"))
+
+
 def server_query(prompt: str, max_terms: int = 12) -> str:
     """The hosted server ANDs every word of a query, so a whole prompt would
     match almost nothing: keep its distinct longer words, joined with "or".
@@ -446,8 +478,6 @@ class Session:
 
     def __init__(self, session_id: str) -> None:
         self.id = session_id
-        self.prompts_sent = 0
-        self.last_prompt_recorded = False
         self.anchored = False
         self.excluded = False
         self.server_session_id = ""
@@ -470,6 +500,9 @@ class ClaudeMemClient:
         self._enqueue_lock = threading.Lock()
         self._closed = False
         self._sessions: Dict[str, Session] = {}
+        # Whether the prompt of the turn in progress was recorded. It outlives the session: when
+        # Hermes compacts in the middle of a turn, it ends the session and goes on with that turn.
+        self._turn_recorded = True
         self._thread = threading.Thread(target=self._run, name="claude-mem-sender", daemon=True)
         self._thread.start()
 
@@ -541,9 +574,10 @@ class ClaudeMemClient:
 
     # -- writes -------------------------------------------------------------
 
-    def record_prompt(self, session_id: str, cwd: str, prompt: str) -> None:
+    def record_prompt(self, session_id: str, cwd: str, prompt: str, *, native_prompt_id: str = "") -> None:
         occurred_at = int(time.time() * 1000)
-        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt, occurred_at))
+        self._enqueue(lambda: self._record_prompt(
+            self._session(session_id), cwd, prompt, occurred_at, native_prompt_id))
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
                     tool_response: Any, tool_use_id: str = "") -> None:
@@ -553,7 +587,11 @@ class ClaudeMemClient:
             # The host may reuse its dictionaries as soon as this hook returns.
             # Strip before capping, and retain our own snapshot for the sender.
             tool_input = strip_tags(tool_input)
+            failed = is_failed_result(tool_response)
             tool_response = strip_tags(text_of(tool_response))[:MAX_TOOL_RESPONSE]
+            if failed:
+                # The mark the worker knows: a failed edit changed no file.
+                tool_response = {"is_error": True, "error": tool_response}
         except Exception:  # noqa: BLE001 - malformed capture must not break the host
             return
         self._enqueue(lambda: self._record_tool(
@@ -572,15 +610,15 @@ class ClaudeMemClient:
             return
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
-    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> None:
+    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int,
+                       native_prompt_id: str) -> None:
+        self._turn_recorded = False
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
         if session.excluded or self._excluded(cwd):
             session.excluded = True
             return
         prompt = strip_tags(prompt).strip()
-        session.prompts_sent += 1
-        session.last_prompt_recorded = False
         if not prompt:
             # A wholly private prompt is not recorded, and neither are its tools.
             return
@@ -598,42 +636,50 @@ class ClaudeMemClient:
                     session.server_session_id = started["id"]
                 # Starting a session is idempotent and keeps only the first
                 # prompt, so every prompt is also its own event.
-                self.transport.server("POST", "/v1/events?generate=false", {
-                    "projectId": self.config.project_id,
-                    "contentSessionId": session.id,
-                    "platformSource": PLATFORM_SOURCE,
-                    "sourceType": "hook",
-                    "eventType": "user_prompt",
-                    "occurredAtEpoch": int(time.time() * 1000),
-                    "payload": {"prompt": prompt, "cwd": cwd, "platformSource": PLATFORM_SOURCE},
-                })
+                if self.config.capture_enabled:
+                    self.transport.server("POST", "/v1/events?generate=false", {
+                        "projectId": self.config.project_id,
+                        "contentSessionId": session.id,
+                        "platformSource": PLATFORM_SOURCE,
+                        "sourceType": "hook",
+                        "eventType": "user_prompt",
+                        "occurredAtEpoch": int(time.time() * 1000),
+                        "payload": {"prompt": prompt, "cwd": cwd, "platformSource": PLATFORM_SOURCE},
+                    })
             else:
                 reply = as_json(self.transport.worker("POST", "/api/sessions/init", {
                     "contentSessionId": session.id,
                     "prompt": prompt,
                     "platformSource": PLATFORM_SOURCE,
                     "telemetryPromptEpochMs": occurred_at,
+                    **({"nativePromptId": native_prompt_id} if native_prompt_id else {}),
                     "cwd": cwd,
                 }))
                 if reply.get("reason") == "project_excluded":
                     session.excluded = True
+                    return
+                # Tool writes use the worker's current prompt. A late retry
+                # of an earlier turn must not attach them to a newer one.
+                if native_prompt_id and reply.get("nativePromptId") != native_prompt_id:
+                    return
+                if reply.get("nativePromptCurrent") is False:
                     return
                 if reply.get("skipped") is True and reply.get("reason") != "duplicate":
                     return
         except RequestFailed:
             return
         session.anchored = True
-        session.last_prompt_recorded = True
+        self._turn_recorded = True
 
     def _record_tool(self, session: Session, cwd: str, tool_name: str, tool_input: Any,
-                     tool_response: str, tool_use_id: str) -> None:
+                     tool_response: Any, tool_use_id: str) -> None:
         # A tool call belongs to the prompt before it: when the worker did not
         # record that prompt, the call is dropped rather than filed without one.
-        if session.excluded or self._excluded(cwd) or (session.prompts_sent and not session.last_prompt_recorded):
+        if session.excluded or self._excluded(cwd) or not self._turn_recorded:
             return
         try:
             if self.config.server:
-                if tool_name.lower() in self.config.skip_tools:
+                if not self.config.capture_enabled or self.config.skips_tool(tool_name):
                     return
                 payload: Dict[str, Any] = {
                     "tool_name": tool_name, "tool_input": tool_input, "tool_response": tool_response,
@@ -673,9 +719,11 @@ class ClaudeMemClient:
         # turn was never recorded, so its closing assistant message is dropped
         # too — session.anchored is historical and does not cover the last turn.
         # The session itself still ends: its earlier public turns were recorded.
-        last_turn_private = bool(session.prompts_sent and not session.last_prompt_recorded)
+        last_turn_private = not self._turn_recorded
         try:
             if self.config.server:
+                if not self.config.capture_enabled:
+                    return  # Ending the session starts a summary, so it is left open.
                 server_id = session.server_session_id
                 if not server_id:
                     reply = as_json(self.transport.server("POST", "/v1/sessions/start", {

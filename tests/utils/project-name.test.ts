@@ -577,6 +577,16 @@ describe('parseOriginUrlToSlug — CLAUDE_MEM_PROJECT_NAME_SOURCE=git-remote', (
     expect(parseOriginUrlToSlug('git@ssh.dev.azure.com:v3/contoso/payments/api')).toBe('payments/api');
   });
 
+  it('decodes the spaces and accents of Azure DevOps names', () => {
+    expect(parseOriginUrlToSlug('https://contoso@dev.azure.com/contoso/Web%20Shop/_git/Order%20API')).toBe('Web Shop/Order API');
+    expect(parseOriginUrlToSlug('git@ssh.dev.azure.com:v3/contoso/Web%20Shop/Order%20API')).toBe('Web Shop/Order API');
+    expect(parseOriginUrlToSlug('https://dev.azure.com/contoso/%C3%89quipe/_git/api')).toBe('Équipe/api');
+    // Not a name: an encoded slash, a line break, invalid UTF-8.
+    expect(parseOriginUrlToSlug('https://code.example.com/acme/a%2Fb.git')).toBe('acme/a%2Fb');
+    expect(parseOriginUrlToSlug('https://code.example.com/acme/a%0Ab.git')).toBe('acme/a%0Ab');
+    expect(parseOriginUrlToSlug('https://code.example.com/acme/a%FFb.git')).toBe('acme/a%FFb');
+  });
+
   it('returns a single segment when that is all there is', () => {
     expect(parseOriginUrlToSlug('git@github.com:solorepo.git')).toBe('solorepo');
   });
@@ -609,6 +619,7 @@ describe('#2827 — git-remote project names', () => {
   let sameNameRepo: string;
   let sameNameCodexWorktree: string;
   let ipv6Repo: string;
+  let azureRepo: string;
 
   beforeAll(async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, realpathSync } = await import('fs');
@@ -637,6 +648,9 @@ describe('#2827 — git-remote project names', () => {
     ipv6Repo = join(tmp, 'widgets-ipv6');
     initRepo(ipv6Repo);
     run(ipv6Repo, 'remote', 'add', 'origin', 'git@[2001:db8::1]:acme/widgets.git');
+    azureRepo = join(tmp, 'order-api');
+    initRepo(azureRepo);
+    run(azureRepo, 'remote', 'add', 'origin', 'https://dev.azure.com/contoso/Web%20Shop/_git/Order%20API');
     run(repo, 'worktree', 'add', '-q', '-b', 'feature', worktree);
 
     initRepo(noRemoteRepo);
@@ -673,6 +687,12 @@ describe('#2827 — git-remote project names', () => {
     const ctx = getProjectContext(ipv6Repo);
     expect(ctx.primary).toBe('acme/widgets');
     expect(ctx.allProjects).toEqual(['widgets-ipv6', 'db8::1]:acme/widgets', 'acme/widgets']);
+  });
+
+  it('keeps memory written under the old percent-encoded project key readable', () => {
+    const ctx = getProjectContext(azureRepo);
+    expect(ctx.primary).toBe('Web Shop/Order API');
+    expect(ctx.allProjects).toEqual(['order-api', 'Web%20Shop/Order%20API', 'Web Shop/Order API']);
   });
 
   it('folds a worktree into the repository slug, keeping its old composite keys readable', () => {

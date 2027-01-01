@@ -13,7 +13,7 @@ The worker service is a long-running HTTP API built with Express.js and managed 
 - **Technology**: Express.js HTTP server
 - **Runtime**: Bun (auto-installed if missing)
 - **Process Manager**: Native Bun process management via ProcessManager
-- **Port**: Per-user default `37700 + (uid % 100)` (override with `CLAUDE_MEM_WORKER_PORT`). The active port is stored in `~/.claude-mem/settings.json` and reported by `GET /api/health`.
+- **Port**: Per-user default `37700 + (uid % 100)` (override with `CLAUDE_MEM_WORKER_PORT`). The active port is written to `~/.claude-mem/worker.pid` when the worker starts.
 - **Location**: `src/services/worker-service.ts`
 - **Built Output**: `plugin/scripts/worker-service.cjs`
 - **Model**: Configurable via `CLAUDE_MEM_MODEL` (default: `haiku`, which follows the newest Haiku)
@@ -30,16 +30,23 @@ ultimately discarded. Empty buffers do not emit disposal warnings.
 
 ## REST API Endpoints
 
-The worker service exposes 22 HTTP endpoints organized into six categories:
+This page covers the main viewer, data, settings, processing and session endpoints. Search and timeline are in [Search Architecture](/architecture/search-architecture). Most of the others are in `src/services/worker/http/routes/` and `src/services/server/Server.ts`. If you set a [local API token](/configuration#local-api-token), almost all of them need it.
 
 ### Viewer & Health Endpoints
 
-#### 1. Viewer UI
+#### My Work
 ```
 GET /
 ```
 
-**Purpose**: Serves the web-based viewer UI (v5.1.0+)
+**Purpose**: Serves the My Work page
+
+#### Viewer UI
+```
+GET /viewer
+```
+
+**Purpose**: Serves the web-based viewer UI
 
 **Response**: HTML page with embedded React application
 
@@ -50,7 +57,7 @@ GET /
 - SSE-based live updates
 - Theme toggle (light/dark mode) as of v5.1.2
 
-#### 2. Health Check
+#### Health Check
 ```
 GET /health
 ```
@@ -61,34 +68,43 @@ GET /health
 ```json
 {
   "status": "ok",
-  "uptime": 12345,
-  "port": 37742
+  "timestamp": 1798732800000,
+  "activeSessions": 1,
+  "pid": 12345
 }
 ```
 
-The `port` value is the actual worker port for the current user — per-user default `37700 + (uid % 100)`, or whatever `CLAUDE_MEM_WORKER_PORT` is set to. The example above is illustrative; your value will differ.
+`pid` identifies the worker process, so a caller waiting out a restart can tell the new worker from the old one.
 
-#### 3. Server-Sent Events Stream
+#### Server-Sent Events Stream
 ```
 GET /stream
 ```
 
 **Purpose**: Real-time updates for viewer UI
 
-**Response**: SSE stream with events:
-- `observation-created`: New observation added
-- `session-summary-created`: New summary generated
-- `user-prompt-created`: New prompt recorded
+**Response**: SSE stream. Each message is one `data:` line with a JSON object, and its `type` field names the event. There is no `event:` line, so a browser gets every message through `onmessage`.
+
+- `connected`, `initial_load`, `processing_status`: Sent when a client connects. `initial_load` carries the project list
+- `new_prompt`: New prompt recorded, in `prompt`
+- `new_observation`: New observation added, in `observation`
+- `new_summary`: New summary generated, in `summary`
+- `session_started`, `observation_queued`, `session_completed`: Session progress, with `sessionDbId`
+- `processing_status`: Sent again when the queue changes, with `isProcessing` and `queueDepth`
+- `item_deleted`, `session_deleted`: A row or a session was deleted
+
+The stream has a few more types. Ignore the ones you don't know.
 
 **Event Format**:
 ```
-event: observation-created
-data: {"id": 123, "title": "...", ...}
+data: {"type":"new_prompt","prompt":{"id":3,"content_session_id":"abc123","project":"my-project","platform_source":"claude","prompt_number":1,"prompt_text":"Add a test","created_at_epoch":1798737449087},"timestamp":1798737449088}
 ```
+
+A web page from another origin gets a 403.
 
 ### Data Retrieval Endpoints
 
-#### 4. Get Prompts
+#### Get Prompts
 ```
 GET /api/prompts?project=my-project&limit=20&offset=0
 ```
@@ -97,25 +113,29 @@ GET /api/prompts?project=my-project&limit=20&offset=0
 
 **Query Parameters**:
 - `project` (optional): Return prompts captured in the named project and in projects merged into it in full, including through a chain of whole-project merges.
-- `limit` (default: 20): Number of results
+- `limit` (default: 20): Number of results, at most 100
 - `offset` (default: 0): Pagination offset, at most 10,000. A larger value answers 400. The last page you can reach answers `hasMore: false` with `offsetCapReached: true` and `maxOffset: 10000`; filter by project to reach older rows.
 
 **Response**:
 ```json
 {
-  "prompts": [{
+  "items": [{
     "id": 1,
-    "session_id": "abc123",
-    "prompt": "User's prompt text",
+    "content_session_id": "abc123",
+    "project": "my-project",
+    "platform_source": "claude",
     "prompt_number": 1,
-    "created_at": "2025-11-06T10:30:00Z"
+    "prompt_text": "User's prompt text",
+    "created_at": "2025-11-06T10:30:00.000Z",
+    "created_at_epoch": 1762425000000
   }],
-  "total": 150,
-  "hasMore": true
+  "hasMore": true,
+  "offset": 0,
+  "limit": 20
 }
 ```
 
-#### 5. Get Observations
+#### Get Observations
 ```
 GET /api/observations?project=my-project&limit=20&offset=0
 ```
@@ -124,25 +144,33 @@ GET /api/observations?project=my-project&limit=20&offset=0
 
 **Query Parameters**:
 - `project` (optional): Return observations captured in the named project or merged into it, including through a chain of whole-project merges.
-- `limit` (default: 20): Number of results
+- `limit` (default: 20): Number of results, at most 100
 - `offset` (default: 0): Pagination offset, at most 10,000. A larger value answers 400. The last page you can reach answers `hasMore: false` with `offsetCapReached: true` and `maxOffset: 10000`; filter by project to reach older rows.
 
 **Response**:
 ```json
 {
-  "observations": [{
+  "items": [{
     "id": 123,
-    "title": "Fix authentication bug",
+    "memory_session_id": "def456",
+    "content_session_id": "abc123",
+    "project": "my-project",
     "type": "bugfix",
+    "title": "Fix authentication bug",
     "narrative": "...",
-    "created_at": "2025-11-06T10:30:00Z"
+    "facts": "[\"Tokens are checked\"]",
+    "created_at": "2025-11-06T10:30:00.000Z",
+    "created_at_epoch": 1762425000000
   }],
-  "total": 500,
-  "hasMore": true
+  "hasMore": true,
+  "offset": 0,
+  "limit": 20
 }
 ```
 
-#### 6. Get Summaries
+The example leaves out some fields. `facts`, `concepts`, `files_read` and `files_modified` are JSON arrays stored as strings.
+
+#### Get Summaries
 ```
 GET /api/summaries?project=my-project&limit=20&offset=0
 ```
@@ -151,25 +179,34 @@ GET /api/summaries?project=my-project&limit=20&offset=0
 
 **Query Parameters**:
 - `project` (optional): Return summaries captured in the named project or merged into it, including through a chain of whole-project merges.
-- `limit` (default: 20): Number of results
+- `limit` (default: 20): Number of results, at most 100
 - `offset` (default: 0): Pagination offset, at most 10,000. A larger value answers 400. The last page you can reach answers `hasMore: false` with `offsetCapReached: true` and `maxOffset: 10000`; filter by project to reach older rows.
 
 **Response**:
 ```json
 {
-  "summaries": [{
+  "items": [{
     "id": 456,
     "session_id": "abc123",
+    "project": "my-project",
     "request": "User's original request",
+    "investigated": "...",
+    "learned": "...",
     "completed": "Work finished",
-    "created_at": "2025-11-06T10:30:00Z"
+    "next_steps": "...",
+    "notes": null,
+    "created_at": "2025-11-06T10:30:00.000Z",
+    "created_at_epoch": 1762425000000
   }],
-  "total": 100,
-  "hasMore": true
+  "hasMore": true,
+  "offset": 0,
+  "limit": 20
 }
 ```
 
-#### 7. Get Observation by ID
+Here `session_id` is the `content_session_id` of the other lists.
+
+#### Get Observation by ID
 ```
 GET /api/observation/:id
 ```
@@ -183,13 +220,13 @@ GET /api/observation/:id
 ```json
 {
   "id": 123,
-  "sdk_session_id": "abc123",
+  "memory_session_id": "def456",
   "project": "my-project",
   "type": "bugfix",
   "title": "Fix authentication bug",
   "narrative": "...",
-  "created_at": "2025-11-06T10:30:00Z",
-  "created_at_epoch": 1730886600000
+  "created_at": "2025-11-06T10:30:00.000Z",
+  "created_at_epoch": 1762425000000
 }
 ```
 
@@ -200,7 +237,7 @@ GET /api/observation/:id
 }
 ```
 
-#### 8. Get Observations by IDs (Batch)
+#### Get Observations by IDs (Batch)
 ```
 POST /api/observations/batch
 ```
@@ -218,7 +255,7 @@ POST /api/observations/batch
 ```
 
 **Body Parameters**:
-- `ids` (required): Array of observation IDs
+- `ids` (required): Array of observation IDs, at most 100. IDs that don't exist are left out of the answer
 - `orderBy` (optional): Sort order - `date_desc` or `date_asc` (default: `date_desc`)
 - `limit` (optional): Maximum number of results to return
 - `project` (optional): Filter by project name
@@ -228,52 +265,61 @@ POST /api/observations/batch
 [
   {
     "id": 789,
-    "sdk_session_id": "abc123",
+    "memory_session_id": "def456",
     "project": "my-project",
     "type": "feature",
     "title": "Add new feature",
     "narrative": "...",
-    "created_at": "2025-11-06T12:00:00Z",
-    "created_at_epoch": 1730891400000
+    "created_at": "2025-11-06T12:00:00.000Z",
+    "created_at_epoch": 1762430400000
   },
   {
     "id": 456,
-    "sdk_session_id": "abc124",
+    "memory_session_id": "def457",
     "project": "my-project",
     "type": "bugfix",
     "title": "Fix authentication bug",
     "narrative": "...",
-    "created_at": "2025-11-06T10:30:00Z",
-    "created_at_epoch": 1730886600000
+    "created_at": "2025-11-06T10:30:00.000Z",
+    "created_at_epoch": 1762425000000
   }
 ]
 ```
 
-**Error Responses**:
-- `400 Bad Request`: `{"error": "ids must be an array of numbers"}`
-- `400 Bad Request`: `{"error": "All ids must be integers"}`
+**Error Response** (400), for example without `ids`:
+```json
+{
+  "error": "ValidationError",
+  "issues": [{
+    "path": ["ids"],
+    "message": "Invalid input: expected array, received undefined",
+    "code": "invalid_type"
+  }]
+}
+```
 
 **Use Case**: This endpoint is used by the `get_observations` MCP tool to efficiently retrieve multiple observations in a single request, avoiding the overhead of multiple individual requests.
 
-#### 9. Get Session by ID
+#### Get Session by ID
 ```
 GET /api/session/:id
 ```
 
-**Purpose**: Retrieve a single session by its ID
+**Purpose**: Retrieve a single session summary by its ID
 
 **Path Parameters**:
-- `id` (required): Session ID
+- `id` (required): ID of the summary, as in `GET /api/summaries`
 
 **Response**:
 ```json
 {
   "id": 456,
-  "sdk_session_id": "abc123",
+  "memory_session_id": "def456",
   "project": "my-project",
   "request": "User's original request",
   "completed": "Work finished",
-  "created_at": "2025-11-06T10:30:00Z"
+  "created_at": "2025-11-06T10:30:00.000Z",
+  "created_at_epoch": 1762425000000
 }
 ```
 
@@ -284,7 +330,7 @@ GET /api/session/:id
 }
 ```
 
-#### 10. Get Prompt by ID
+#### Get Prompt by ID
 ```
 GET /api/prompt/:id
 ```
@@ -298,10 +344,13 @@ GET /api/prompt/:id
 ```json
 {
   "id": 1,
-  "session_id": "abc123",
-  "prompt": "User's prompt text",
+  "content_session_id": "abc123",
+  "memory_session_id": "def456",
+  "project": "my-project",
   "prompt_number": 1,
-  "created_at": "2025-11-06T10:30:00Z"
+  "prompt_text": "User's prompt text",
+  "created_at": "2025-11-06T10:30:00.000Z",
+  "created_at_epoch": 1762425000000
 }
 ```
 
@@ -312,48 +361,51 @@ GET /api/prompt/:id
 }
 ```
 
-#### 12. Get Stats
+#### Get Stats
 ```
 GET /api/stats
 ```
 
-**Purpose**: Get database statistics by project
+**Purpose**: Get worker and database statistics
 
 **Response**:
 ```json
 {
-  "byProject": {
-    "my-project": {
-      "observations": 245,
-      "summaries": 12,
-      "prompts": 48
-    },
-    "other-project": {
-      "observations": 156,
-      "summaries": 8,
-      "prompts": 32
-    }
+  "worker": {
+    "version": "18.4.0",
+    "uptime": 3600,
+    "activeSessions": 1,
+    "sseClients": 1,
+    "port": 37742
   },
-  "total": {
+  "database": {
+    "size": 880640,
     "observations": 401,
+    "sessions": 20,
     "summaries": 20,
-    "prompts": 80,
-    "sessions": 20
+    "firstObservationAt": "2025-11-06T10:30:00.000Z"
   }
 }
 ```
 
-#### 13. Get Projects
+`uptime` is in seconds and `size` in bytes. The `port` is an example: the default is `37700 + (uid % 100)`.
+
+#### Get Projects
 ```
 GET /api/projects
 ```
 
-**Purpose**: Get list of distinct projects from observations
+**Purpose**: Get the list of projects, in total and per host
 
 **Response**:
 ```json
 {
-  "projects": ["my-project", "other-project", "test-project"]
+  "projects": ["my-project", "other-project"],
+  "sources": ["claude", "codex"],
+  "projectsBySource": {
+    "claude": ["my-project", "other-project"],
+    "codex": ["my-project"]
+  }
 }
 ```
 
@@ -361,48 +413,51 @@ GET /api/projects
 
 ### Settings Endpoints
 
-#### 14. Get Settings
+#### Get Settings
 ```
 GET /api/settings
 ```
 
-**Purpose**: Retrieve user settings
+**Purpose**: Retrieve the settings in effect: `~/.claude-mem/settings.json`, the environment and the defaults
 
-**Response**:
+**Response** (shortened; the default values are all strings):
 ```json
 {
-  "sidebarOpen": true,
-  "selectedProject": "my-project",
-  "theme": "dark"
+  "CLAUDE_MEM_MODEL": "haiku",
+  "CLAUDE_MEM_CONTEXT_OBSERVATIONS": "50",
+  "CLAUDE_MEM_LOG_LEVEL": "INFO"
 }
 ```
 
-#### 15. Save Settings
+API keys and other secrets are masked. A web page from another origin gets a 403. See [Configuration](../configuration) for the keys.
+
+#### Save Settings
 ```
 POST /api/settings
 ```
 
-**Purpose**: Persist user settings
+**Purpose**: Save settings to `~/.claude-mem/settings.json`
 
-**Request Body**:
+**Request Body**: Only the keys to change
 ```json
 {
-  "sidebarOpen": false,
-  "selectedProject": "other-project",
-  "theme": "light"
+  "CLAUDE_MEM_LOG_LEVEL": "DEBUG"
 }
 ```
 
 **Response**:
 ```json
 {
-  "success": true
+  "success": true,
+  "message": "Settings updated successfully"
 }
 ```
 
+An invalid value answers 400 with the reason in `error`. So does a new value for a key that the worker's environment sets. Keys that the worker doesn't know, or doesn't let you change over HTTP, are not saved, and the answer is still 200.
+
 ### Processing Endpoints
 
-#### 16. Get Processing Status
+#### Get Processing Status
 ```
 GET /api/processing-status
 ```
@@ -417,6 +472,12 @@ GET /api/processing-status
   "parkedSessions": 0,
   "lastSuccessfulStoreAt": 1730886600000,
   "abandonedStallSessions": [],
+  "triageStats": {
+    "received": 12,
+    "ruleSkipped": 3,
+    "modelSkipped": 1,
+    "summarized": 0
+  },
   "expiredObserverInputs": 0,
   "evictedParkedObserverInputs": 0,
   "skippedFullBufferObserverInputs": 0,
@@ -425,6 +486,7 @@ GET /api/processing-status
   "evictedParkedObserverInputsTotal": 0,
   "skippedFullBufferObserverInputsTotal": 0,
   "discardedObserverInputsTotal": 0,
+  "skippedHandoffObserverInputsTotal": 0,
   "lastInputLossAt": null,
   "lastInputLossKind": null
 }
@@ -436,19 +498,21 @@ GET /api/processing-status
 - `parkedSessions`: Sessions waiting for a concurrency slot
 - `lastSuccessfulStoreAt`: Last successful observation store, or `null`
 - `abandonedStallSessions`: Sessions the response-stall pacer abandoned
+- `triageStats`: How write triage sorted the inputs over this worker's lifetime
 - `expiredObserverInputs`: Inputs discarded by expiry over this worker's lifetime
 - `evictedParkedObserverInputs`: Parked inputs evicted to make room for live ones over this worker's lifetime
 - `skippedFullBufferObserverInputs`: Live inputs rejected because the buffer was full over this worker's lifetime
 - `discardedObserverInputs`: Live inputs explicitly discarded over this worker's lifetime
 - `*ObserverInputsTotal`: The same four counters accumulated across restarts in `observer-loss.json`, independent of the current worker
+- `skippedHandoffObserverInputsTotal`: Inputs that a hook skipped because it could not reach the worker in time, in the same file
 - `lastInputLossAt`: Epoch ms of the most recent loss, or `null`
-- `lastInputLossKind`: `expired`, `evicted_parked`, `full_buffer`, `discarded`, or `null`
+- `lastInputLossKind`: `expired`, `evicted_parked`, `full_buffer`, `discarded`, `handoff_skipped`, or `null`
 
 The cumulative totals survive worker restarts and are reporting only: no input content or session identifier is stored, and nothing is replayed.
 
 **Use Case**: Distinguish a busy observer from a stalled one
 
-#### 17. Trigger Processing
+#### Trigger Processing
 ```
 POST /api/processing
 ```
@@ -462,6 +526,19 @@ POST /api/processing
 }
 ```
 
+`isProcessing` is required. `true` starts nothing and only reports the state.
+
+**Response**:
+```json
+{
+  "status": "ok",
+  "isProcessing": true,
+  "queueDepth": 7,
+  "activeSessions": 2,
+  "scheduledSessions": 2
+}
+```
+
 **Behavior**:
 - Localhost-only; rejects a foreign browser page on another local port
 - Starts non-blocking generators and returns immediately
@@ -471,98 +548,150 @@ POST /api/processing
 
 ### Session Management Endpoints
 
-#### 19. Initialize Session
+The hooks call the first three of these endpoints and report the end of a session through the hook spool (see [Hooks](/architecture/hooks)). Integrations without the spool call `session-end`. All four find the session by `contentSessionId`, the session ID of the host, together with the optional `platformSource` (default: `claude`). A body without a required field answers 400 with a `ValidationError`, as above.
+
+#### Initialize Session
 ```
-POST /sessions/:sessionDbId/init
+POST /api/sessions/init
 ```
 
-**Request Body**:
+**Purpose**: Record a user prompt and create the session if it is new
+
+**Request Body** (only `contentSessionId` is required):
 ```json
 {
-  "sdk_session_id": "abc-123",
-  "project": "my-project"
+  "contentSessionId": "abc123",
+  "project": "my-project",
+  "prompt": "User's prompt text",
+  "cwd": "/work/my-project"
 }
 ```
 
 **Response**:
 ```json
 {
-  "success": true,
-  "session_id": "abc-123"
+  "sessionDbId": 3,
+  "promptNumber": 1,
+  "skipped": false,
+  "contextInjected": false,
+  "status": "initialized"
 }
 ```
 
-#### 20. Add Observation
+With `"skipped": true` the answer has a `reason`, such as `private` for a prompt that is entirely inside `<private>` tags, or `duplicate`.
+
+#### Add Observation
 ```
-POST /sessions/:sessionDbId/observations
+POST /api/sessions/observations
 ```
 
-**Request Body**:
+**Purpose**: Queue a tool call for the observer
+
+**Request Body** (`contentSessionId` and `tool_name` are required):
 ```json
 {
+  "contentSessionId": "abc123",
   "tool_name": "Read",
-  "tool_input": {...},
-  "tool_result": "...",
-  "correlation_id": "xyz-789"
+  "tool_input": { "file_path": "src/login.ts" },
+  "tool_response": "...",
+  "tool_use_id": "toolu_01",
+  "cwd": "/work/my-project"
 }
 ```
 
 **Response**:
 ```json
 {
-  "success": true,
-  "observation_id": 123
+  "status": "queued"
 }
 ```
 
-#### 21. Generate Summary
+The observer works later, so the answer has no observation ID. A tool call that is not queued answers with `"status": "skipped"` and a `reason`, such as `tool_excluded`, `private` or `observer_disabled`.
+
+#### Generate Summary
 ```
-POST /sessions/:sessionDbId/summarize
+POST /api/sessions/summarize
 ```
+
+**Purpose**: Queue a summary of the turn
+
+**Request Body** (only `contentSessionId` is required):
+```json
+{
+  "contentSessionId": "abc123",
+  "last_assistant_message": "The tests pass.",
+  "enqueuedAtEpochMs": 1798700000000
+}
+```
+
+Always send `enqueuedAtEpochMs`, the time the turn ended in milliseconds. Without it, the reply to an entirely private prompt is summarized and stored.
+
+**Response**: `{"status": "queued"}`, or `"status": "skipped"` with a `reason`
+
+#### End Session
+```
+POST /api/sessions/session-end
+```
+
+**Purpose**: Tell the worker that the host closed the session
 
 **Request Body**:
 ```json
 {
-  "trigger": "stop"
+  "contentSessionId": "abc123"
 }
 ```
+
+**Response**: `{"status": "accepted"}`, `{"status": "unknown_session"}`, or `{"status": "skipped"}` for a session that was deleted
+
+#### List Sessions
+```
+GET /api/sessions?project=my-project&limit=20&offset=0
+```
+
+The default `limit` is 200 and the maximum is 1000.
+
+**Response**:
+```json
+{
+  "sessions": [{
+    "content_session_id": "abc123",
+    "project": "my-project",
+    "platform_source": "claude",
+    "custom_title": null,
+    "summary_title": "Fix the login",
+    "first_prompt": "Fix the login",
+    "started_at_epoch": 1762425000000,
+    "item_count": 3
+  }],
+  "hasMore": false
+}
+```
+
+#### Delete Session
+```
+DELETE /api/sessions/:platformSource/:contentSessionId
+```
+
+**Purpose**: Delete a session with its observations, summaries, prompts and stored tool calls
 
 **Response**:
 ```json
 {
   "success": true,
-  "summary_id": 456
+  "platformSource": "claude",
+  "contentSessionId": "abc123",
+  "deletedCounts": {
+    "observations": 1,
+    "summaries": 1,
+    "prompts": 1,
+    "toolUses": 0
+  },
+  "deliverableReferencesRemoved": 0
 }
 ```
 
-#### 22. Session Status
-```
-GET /sessions/:sessionDbId/status
-```
-
-**Response**:
-```json
-{
-  "session_id": "abc-123",
-  "status": "active",
-  "observation_count": 42,
-  "summary_count": 1
-}
-```
-
-#### 23. Delete Session
-```
-DELETE /sessions/:sessionDbId
-```
-
-**Response**:
-```json
-{
-  "success": true
-}
-```
-
-**Note**: As of v4.1.0, the cleanup hook no longer calls this endpoint. Sessions are marked complete instead of deleted to allow graceful worker shutdown.
+An unknown session answers 404. A session that is still active, or that holds memories synced from another device, answers 409.
 
 ## Bun Process Management
 
@@ -623,7 +752,7 @@ The worker service routes observations to the Claude Agent SDK for AI-powered pr
 
 - **Prompts** (`src/sdk/prompts.ts`): Builds XML-structured prompts
 - **Parser** (`src/sdk/parser.ts`): Parses Claude's XML responses
-- **Worker** (`src/sdk/worker.ts`): Main SDK agent loop
+- **Provider** (`src/services/worker/ClaudeProvider.ts`): Runs the observer through the Agent SDK
 
 ### Model Configuration
 
@@ -646,7 +775,7 @@ The worker uses a per-user default port so different OS users on the same machin
 
 - **Default**: `37700 + (uid % 100)` (set in `src/shared/SettingsDefaultsManager.ts`)
 - **Override**: Set `CLAUDE_MEM_WORKER_PORT` (env or `~/.claude-mem/settings.json`)
-- **Discovery**: `GET /api/health` returns the active port; `~/.claude-mem/settings.json` stores the configured value
+- **Discovery**: `~/.claude-mem/worker.pid` holds the running worker's `port`; `~/.claude-mem/settings.json` stores the configured value
 
 If the chosen port is occupied, the worker fails to start — pin a different port via `CLAUDE_MEM_WORKER_PORT` and restart.
 

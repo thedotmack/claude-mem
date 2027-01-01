@@ -62,6 +62,10 @@ describe('credential-reader output at the capture choke point', () => {
     await capture('PowerShell', { command: 'gh auth token' }, TOKEN, 'ps');
     await capture('exec_command', { cmd: 'op read op://vault/item/password' }, TOKEN, 'codex');
     await capture('execute_pwsh', { command: 'gh auth token' }, TOKEN, 'kiro');
+    await capture('exec', { command: 'gh auth token' }, TOKEN, 'openclaw');
+    await capture('run_shell_command', { command: 'gh auth token' }, TOKEN, 'qwen');
+    expect(storedResponse('openclaw')).toContain('credential_reader_output');
+    expect(storedResponse('qwen')).toContain('credential_reader_output');
     expect(storedResponse('kiro')).toContain('credential_reader_output');
     expect(storedResponse('ps')).toContain('credential_reader_output');
     expect(storedResponse('codex')).toContain('credential_reader_output');

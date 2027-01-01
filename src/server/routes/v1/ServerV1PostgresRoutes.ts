@@ -1288,6 +1288,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
             platformSource,
             folderProjects: body.folderProjects ?? null,
             queryEmbedding,
+            wholePrompt: true,
           });
         } catch (error) {
           const err = error instanceof Error ? error : new Error(String(error));
@@ -1782,13 +1783,15 @@ export class ServerV1PostgresRoutes implements RouteHandler {
     params.push(input.limit, input.offset);
     const limitParamIndex = params.length - 1;
     const offsetParamIndex = params.length;
+    // Jobs of one POST /v1/events/batch share a transaction, so also a
+    // created_at; the id orders them the same way on every page.
     const result = await this.options.pool.query<JobListRow>(
       `
         SELECT id, project_id, team_id, source_type, source_id, status, attempts,
                max_attempts, created_at, completed_at, failed_at, last_error, payload
         FROM observation_generation_jobs
         ${where}
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT $${limitParamIndex} OFFSET $${offsetParamIndex}
       `,
       params,

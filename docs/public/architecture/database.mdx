@@ -23,6 +23,8 @@ The database uses SQLite's WAL (Write-Ahead Logging) mode for concurrent reads/w
 
 ## Core Tables
 
+The main columns and indexes. The full schema is in `src/services/sqlite/SessionStore.ts`, and in `tool-uses.ts` next to it for `tool_uses`.
+
 ### 1. sdk_sessions
 
 Tracks active and completed sessions.
@@ -30,40 +32,43 @@ Tracks active and completed sessions.
 ```sql
 CREATE TABLE sdk_sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  sdk_session_id TEXT UNIQUE NOT NULL,
-  claude_session_id TEXT,
+  content_session_id TEXT NOT NULL,
+  memory_session_id TEXT UNIQUE,
   project TEXT NOT NULL,
-  prompt_counter INTEGER DEFAULT 0,
+  platform_source TEXT NOT NULL DEFAULT 'claude',
+  user_prompt TEXT,
+  custom_title TEXT,
+  cwd TEXT,
   status TEXT NOT NULL DEFAULT 'active',
-  created_at TEXT NOT NULL,
-  created_at_epoch INTEGER NOT NULL,
+  started_at TEXT NOT NULL,
+  started_at_epoch INTEGER NOT NULL,
   completed_at TEXT,
   completed_at_epoch INTEGER,
-  last_activity_at TEXT,
-  last_activity_epoch INTEGER
+
+  UNIQUE(platform_source, content_session_id)
 );
 ```
 
+- `content_session_id` is the host's own session ID. It is unique per host (`platform_source`).
+- `memory_session_id` links the session to its observations and summaries. It is empty until the observer's first run.
+
 **Indexes**:
-- `idx_sdk_sessions_claude_session` on `claude_session_id`
+- `idx_sdk_sessions_claude_id` on `content_session_id`
+- `idx_sdk_sessions_sdk_id` on `memory_session_id`
 - `idx_sdk_sessions_project` on `project`
 - `idx_sdk_sessions_status` on `status`
-- `idx_sdk_sessions_created_at` on `created_at_epoch DESC`
+- `idx_sdk_sessions_started` on `started_at_epoch DESC`
 
 ### 2. observations
 
-Individual tool executions with hierarchical structure.
+What the observer learned from tool calls, with hierarchical structure. The raw calls are in `tool_uses`.
 
 ```sql
 CREATE TABLE observations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL,
-  sdk_session_id TEXT NOT NULL,
-  claude_session_id TEXT,
+  memory_session_id TEXT NOT NULL,
   project TEXT NOT NULL,
   prompt_number INTEGER,
-  tool_name TEXT NOT NULL,
-  correlation_id TEXT,
 
   -- Hierarchical fields
   title TEXT,
@@ -72,14 +77,14 @@ CREATE TABLE observations (
   text TEXT,
   facts TEXT,
   concepts TEXT,
-  type TEXT,
+  type TEXT NOT NULL,
   files_read TEXT,
   files_modified TEXT,
 
   created_at TEXT NOT NULL,
   created_at_epoch INTEGER NOT NULL,
 
-  FOREIGN KEY (sdk_session_id) REFERENCES sdk_sessions(sdk_session_id)
+  FOREIGN KEY (memory_session_id) REFERENCES sdk_sessions(memory_session_id)
 );
 ```
 
@@ -92,11 +97,9 @@ CREATE TABLE observations (
 - `change` - General changes and modifications
 
 **Indexes**:
-- `idx_observations_session` on `session_id`
-- `idx_observations_sdk_session` on `sdk_session_id`
+- `idx_observations_sdk_session` on `memory_session_id`
 - `idx_observations_project` on `project`
-- `idx_observations_tool_name` on `tool_name`
-- `idx_observations_created_at` on `created_at_epoch DESC`
+- `idx_observations_created` on `created_at_epoch DESC`
 - `idx_observations_type` on `type`
 
 ### 3. session_summaries
@@ -106,8 +109,7 @@ AI-generated session summaries (multiple per session).
 ```sql
 CREATE TABLE session_summaries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  sdk_session_id TEXT NOT NULL,
-  claude_session_id TEXT,
+  memory_session_id TEXT NOT NULL,
   project TEXT NOT NULL,
   prompt_number INTEGER,
 
@@ -118,42 +120,44 @@ CREATE TABLE session_summaries (
   completed TEXT,
   next_steps TEXT,
   notes TEXT,
+  files_read TEXT,
+  files_edited TEXT,
 
   created_at TEXT NOT NULL,
   created_at_epoch INTEGER NOT NULL,
 
-  FOREIGN KEY (sdk_session_id) REFERENCES sdk_sessions(sdk_session_id)
+  FOREIGN KEY (memory_session_id) REFERENCES sdk_sessions(memory_session_id)
 );
 ```
 
 **Indexes**:
-- `idx_session_summaries_sdk_session` on `sdk_session_id`
+- `idx_session_summaries_sdk_session` on `memory_session_id`
 - `idx_session_summaries_project` on `project`
-- `idx_session_summaries_created_at` on `created_at_epoch DESC`
+- `idx_session_summaries_created` on `created_at_epoch DESC`
 
 ### 4. user_prompts
 
-Raw user prompts with FTS5 search (as of v4.2.0).
+User prompts, with memory tags stripped.
 
 ```sql
 CREATE TABLE user_prompts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  sdk_session_id TEXT NOT NULL,
-  claude_session_id TEXT,
-  project TEXT NOT NULL,
-  prompt_number INTEGER,
+  session_db_id INTEGER,
+  content_session_id TEXT NOT NULL,
+  prompt_number INTEGER NOT NULL,
   prompt_text TEXT NOT NULL,
   created_at TEXT NOT NULL,
   created_at_epoch INTEGER NOT NULL,
 
-  FOREIGN KEY (sdk_session_id) REFERENCES sdk_sessions(sdk_session_id)
+  FOREIGN KEY (session_db_id) REFERENCES sdk_sessions(id)
 );
 ```
 
 **Indexes**:
-- `idx_user_prompts_sdk_session` on `sdk_session_id`
-- `idx_user_prompts_project` on `project`
-- `idx_user_prompts_created_at` on `created_at_epoch DESC`
+- `idx_user_prompts_session` on `session_db_id`
+- `idx_user_prompts_claude_session` on `content_session_id`
+- `idx_user_prompts_lookup` on `session_db_id, prompt_number`
+- `idx_user_prompts_created` on `created_at_epoch DESC`
 
 ### 5. tool_uses
 
@@ -184,7 +188,7 @@ CREATE TABLE tool_uses (
   created_at TEXT NOT NULL,
   created_at_epoch INTEGER NOT NULL,
 
-  UNIQUE(content_session_id, tool_use_id)
+  UNIQUE(platform_source, content_session_id, tool_use_id)
 );
 ```
 
@@ -198,7 +202,7 @@ that survives the queue, and it is what the `get_tool_uses` MCP tool
 watcher remain the spine for session history. This table is a by-reference index
 for tool bodies, nothing more.
 
-**Idempotency**: `UNIQUE(content_session_id, tool_use_id)` means a replayed
+**Idempotency**: `UNIQUE(platform_source, content_session_id, tool_use_id)` means a replayed
 PostToolUse (hook retry, transcript re-scan) updates the row instead of
 duplicating it. `observation_id` is linked *after* generation and is never
 overwritten once set.
@@ -310,30 +314,29 @@ CRUD operations for sessions, observations, summaries, and user prompts.
 **Location**: `src/services/sqlite/SessionStore.ts`
 
 **Methods**:
-- `createSession()`
-- `getSession()`
-- `updateSession()`
-- `createObservation()`
-- `getObservations()`
-- `createSummary()`
-- `getSummaries()`
-- `createUserPrompt()`
+- `createSDKSession()`
+- `getSessionById()`
+- `markSessionCompleted()`
+- `storeObservations()`
+- `getObservationsByIds()`
+- `storeSummary()`
+- `getSessionSummariesByIds()`
+- `saveUserPrompt()`
+- `getUserPromptsByIds()`
 
 ### SessionSearch
 
-FTS5 full-text search with 8 specialized search methods.
+Full-text search and filters.
 
 **Location**: `src/services/sqlite/SessionSearch.ts`
 
 **Methods**:
 - `searchObservations()` - Full-text search across observations
 - `searchSessions()` - Full-text search across summaries
-- `searchUserPrompts()` - Full-text search across user prompts
+- `searchUserPrompts()` - Substring search across user prompts
 - `findByConcept()` - Find by concept tags
 - `findByFile()` - Find by file references
 - `findByType()` - Find by observation type
-- `getRecentContext()` - Get recent session context
-- `advancedSearch()` - Combined filters
 
 ## Migrations
 

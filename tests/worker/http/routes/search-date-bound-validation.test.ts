@@ -88,6 +88,17 @@ describe('invalid date bounds on the search routes', () => {
     }
   });
 
+  it('refuses a range that ends before it starts instead of finding nothing', async () => {
+    for (const path of ['/api/search', '/api/timeline', '/api/search/observations']) {
+      const { status, body } = await request(path, { query: 'zebrafish', dateStart: '2999-01-02', dateEnd: '2000-01-01' });
+      expect(status).toBe(400);
+      expect(body.code).toBe('INVALID_DATE');
+      expect(body.error).toContain('start date is after the end date');
+    }
+    const oneDay = new Date().toISOString().slice(0, 10);
+    expect((await request('/api/search', { query: 'zebrafish', dateStart: oneDay, dateEnd: oneDay })).status).toBe(200);
+  });
+
   it('keeps accepting valid date-only and ISO bounds', async () => {
     const { status, body } = await request('/api/search', {
       query: 'zebrafish', dateStart: '2000-01-01', dateEnd: '2999-12-31T00:00:00Z',

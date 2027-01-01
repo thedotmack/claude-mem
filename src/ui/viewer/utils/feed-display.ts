@@ -128,7 +128,7 @@ function searchableFiles(raw: string | null): string[] {
 function searchableText(item: FeedItem): string {
   const parts = item.itemType === 'observation'
     ? [item.title, item.subtitle, item.narrative, item.text, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
-      ...searchableFiles(item.files_read), ...searchableFiles(item.files_modified), item.project, item.type]
+      ...searchableFiles(item.files_read), ...searchableFiles(item.files_modified), item.project, item.merged_into_project, item.type]
     : item.itemType === 'summary'
       ? [item.request, item.investigated, item.learned, item.completed, item.next_steps, item.notes, item.project]
       : [item.prompt_text, item.project];

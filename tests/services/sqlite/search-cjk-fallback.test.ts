@@ -79,6 +79,11 @@ describe('search in scripts FTS5 cannot segment', () => {
     expect(results.map(r => r.title)).toEqual(['数据库连接池配置']);
   });
 
+  it.each(['连接池？', '数据库，连接池', '「连接池」 - (配置)'])('finds the words of a query with punctuation: %s', query => {
+    expect(search.searchObservations(query, { project: 'cjk-project' }).map(r => r.title)).toEqual(['数据库连接池配置']);
+    expect(search.searchObservations(query, { project: 'cjk-project', viewerSearch: true }).map(r => r.title)).toEqual(['数据库连接池配置']);
+  });
+
   it('finds Japanese, which has no word delimiter either', () => {
     const results = search.searchObservations('ユーザー認証', { project: 'cjk-project' });
     expect(results.map(r => r.title)).toEqual(['ユーザー認証の設計']);

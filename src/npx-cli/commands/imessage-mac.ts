@@ -146,7 +146,7 @@ async function pick(args: string[]): Promise<number> {
     allowPositionals: true,
     strict: true,
   });
-  const { MacSelection, writeSelection, withSelectionLock, updateChatChoice, MAX_FOCUS_CHARS } = await import('../../integrations/imessage-observer/mac-selection.js');
+  const { MacSelection, writeSelection, withSelectionLock, updateChatChoice, shortenFocus } = await import('../../integrations/imessage-observer/mac-selection.js');
   const path = macSelectionPath();
   const guid = positionals[0];
   if (!guid && values['default-focus'] === undefined) {
@@ -156,11 +156,11 @@ async function pick(args: string[]): Promise<number> {
   // Read, change and write under one lock, so overlapping saves keep each other's choices.
   const file = await withSelectionLock(path, () => {
     const current = new MacSelection(path).file;
-    if (values['default-focus'] !== undefined) current.defaultFocus = values['default-focus'].slice(0, MAX_FOCUS_CHARS);
+    if (values['default-focus'] !== undefined) current.defaultFocus = shortenFocus(values['default-focus']);
     if (guid) {
       const choice = current.chats[guid] ?? { observe: false };
       const observe = values.off ? false : values.on ? true : choice.observe;
-      const focus = values.focus !== undefined ? values.focus.slice(0, MAX_FOCUS_CHARS) : choice.focus;
+      const focus = values.focus !== undefined ? shortenFocus(values.focus) : choice.focus;
       current.chats[guid] = updateChatChoice(choice, observe, focus);
     }
     writeSelection(path, current);

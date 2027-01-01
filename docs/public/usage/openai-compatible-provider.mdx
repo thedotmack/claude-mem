@@ -148,6 +148,7 @@ endpoint or model you pinned yourself.
 | `flatkey` | `https://router.flatkey.ai/v1` | yes |
 | `voight` | `https://gateway.voight.xyz/v1` | yes |
 | `haryai` | `https://api.haryai.com/v1` | yes |
+| `builditomi` | `https://api.builditomi.com/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `wafer` | `https://pass.wafer.ai/v1` | yes |
@@ -1231,6 +1232,37 @@ numbers (tokens, model, timing, IP address), not prompts or responses.
 ```
 
 The preset sends `reasoning_effort: "none"`, which `gpt-6-luna` accepts.
+
+## BuildItOmi
+
+[BuildItOmi](https://builditomi.com) serves its Arka models at
+`https://api.builditomi.com/v1`: `arka-1.3-max` (the preset's default) and
+`arka-1.2-max`. It says the models are its own and that no outside AI company
+receives requests. It does not publish how the models were built.
+`GET https://api.builditomi.com/v1/models` lists them and needs the key; prices
+are on the [billing page](https://arka.builditomi.com/billing). Keys come from
+[the console](https://arka.builditomi.com/keys); setup notes are in
+[the Arka docs](https://arka.builditomi.com/docs).
+
+BuildItOmi is operated by SahooTek, a sole proprietorship registered in India,
+and its [terms](https://builditomi.com/terms) are governed by the laws of India.
+Observer inputs can include code and tool output. They go to BuildItOmi's
+servers, which run on Google Cloud. Its
+[privacy policy](https://builditomi.com/privacy) says prompts and answers are
+handled in memory and not written to a database, a file or a log, and that token
+counts, time, model name and account are kept for billing.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "builditomi",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Arka API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "arka-1.3-max"
+}
+```
+
+The preset sends `reasoning_effort: "none"`, which both models accept. The Arka
+docs say replies start sooner this way, but follow instructions less closely.
 
 ## Cheaper Inference
 

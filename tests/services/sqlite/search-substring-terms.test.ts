@@ -15,6 +15,17 @@ describe('substring term selection', () => {
     expect(substringTerms(`alpha${term}beta ${term}`)).toEqual(['alpha', term, 'beta']);
   });
 
+  test('leaves out the punctuation around and between words', () => {
+    expect(substringTerms('数据库，连接池？')).toEqual(['数据库', '连接池']);
+    expect(substringTerms('「数据库」 - (pool), "auth" & bug?')).toEqual(['数据库', 'pool', 'auth', 'bug']);
+    expect(substringTerms('配置，.env --force @scope/pkg C# C++')).toEqual(['配置', '.env', '--force', '@scope/pkg', 'C#', 'C++']);
+    expect(substringTerms('数据%池？ 50% a_')).toEqual(['数据%池', '50%', 'a_']);
+  });
+
+  test('matches a query of punctuation alone as typed', () => {
+    expect(substringTerms('？ ...')).toEqual(['？', '...']);
+  });
+
   test('applies the default cap and allows one extra term for overflow detection', () => {
     const terms = Array.from({ length: MAX_SUBSTRING_TERMS + 20 }, (_, index) => `term${index}`);
     const query = terms.join(' ');

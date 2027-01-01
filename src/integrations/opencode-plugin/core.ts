@@ -12,6 +12,7 @@
 
 import { join } from "node:path";
 import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
+import { resolveDataDir } from "../../shared/data-dir.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
@@ -20,6 +21,7 @@ import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
+import { bypassProxyForLoopback } from "../../shared/loopback-proxy-bypass.js";
 import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
 import { branchHeadBody, branchHeadQuery, gitHeadFields, parseBranchHead, readBranchHead, readGitHead, type BranchHead } from "../../utils/git-head.js";
@@ -92,6 +94,8 @@ function resolveWorkerBaseUrl(): string {
 }
 
 const WORKER_BASE_URL = resolveWorkerBaseUrl();
+// OpenCode runs on Bun, whose fetch sends 127.0.0.1 through HTTP_PROXY too.
+bypassProxyForLoopback();
 const MAX_TOOL_RESPONSE_LENGTH = 1000;
 
 // SessionStart context is source-scoped by default: the worker filters
@@ -153,17 +157,19 @@ const PLATFORM_SOURCE = "opencode";
 // token to. The one exception is the remote host the user names in
 // CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST (#6390), which must equal CLAUDE_MEM_WORKER_HOST exactly.
 // The token comes from settings.json alone, as the worker reads it, so the environment cannot
-// change what is sent.
+// change what is sent. That is the settings.json of the data dir, including one named in
+// ~/.claude-mem/settings.json (#6845); host and port stay on the file resolveWorkerBaseUrl reads.
 function localApiHeaders(): Record<string, string> {
   const settingsPath = join(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json");
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true });
+  const tokenSettings = SettingsDefaultsManager.loadFromFile(join(resolveDataDir(), "settings.json"), false, { readOnly: true });
   const host = settings.CLAUDE_MEM_WORKER_HOST;
   return localApiTokenHeadersFor({
-    token: settings.CLAUDE_MEM_LOCAL_API_TOKEN,
+    token: tokenSettings.CLAUDE_MEM_LOCAL_API_TOKEN,
     workerOrigin: WORKER_BASE_URL,
     localOrigin: `http://${formatHostForUrl(host)}:${settings.CLAUDE_MEM_WORKER_PORT}`,
     configuredHost: host,
-    remoteTokenHost: settings.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
+    remoteTokenHost: tokenSettings.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
   });
 }
 
@@ -300,6 +306,7 @@ interface SemanticCacheEntry {
   request: Promise<string>;
   failedAt?: number;
 }
+export type SemanticLookup = Pick<SemanticCacheEntry, "scope" | "request">;
 const semanticByOpenCodeSessionId = new Map<string, SemanticCacheEntry>();
 
 // A failed context fetch is remembered this long before the next build tries
@@ -321,9 +328,9 @@ function resolveContentSessionId(openCodeSessionId: string): string {
 }
 
 /**
- * Records a real user prompt with the worker. Every user prompt posts init,
- * matching the Claude Code path; the worker de-duplicates identical prompts
- * within its time window (#3803).
+ * OpenCode gives each submitted message its own ID. Two consecutive asks
+ * can have identical text; only hosts without an ID need the worker's
+ * time-window deduplication.
  *
  * The body carries the checkout, not a project key. `ctx.project?.name` is not
  * the repository (it resolves to "opencode" for every project), and resolving
@@ -339,6 +346,7 @@ async function initializeSessionForUserPrompt(
   prompt: string,
   observerModel?: string,
   observerProvider?: string,
+  messageID?: string,
 ): Promise<void> {
   // This helper is entered only from live v1/v2 user-prompt hooks.
   const telemetryPromptEpochMs = Date.now();
@@ -346,6 +354,8 @@ async function initializeSessionForUserPrompt(
   await workerPost("/api/sessions/init", {
     contentSessionId,
     prompt,
+    ...(typeof messageID === "string" && /^msg_[^\s\x00-\x1f\x7f]{1,252}$/.test(messageID)
+      ? { nativePromptId: messageID } : {}),
     cwd,
     platform_source: PLATFORM_SOURCE,
     telemetryPromptEpochMs,
@@ -440,7 +450,7 @@ export interface ClaudeMemCore {
     failed?: boolean;
   }): Promise<void>;
   /** Capture a real user prompt with session init. */
-  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string, observerProvider?: string): Promise<void>;
+  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string, observerProvider?: string, messageID?: string): Promise<void>;
   /** Capture an assistant message as an observation. */
   captureAssistantMessage(sessionID: string, messageText: string): Promise<void>;
   /**
@@ -459,10 +469,10 @@ export interface ClaudeMemCore {
    * re-fetched after a failure window. Returns null/empty when there is none.
    */
   memoryContext(sessionID: string): Promise<string | null>;
-  /** Prime per-prompt semantic recall for the current turn, or clear stale cache when skipped. */
-  primeSemanticContext(sessionID: string, promptText: string): void;
-  /** Read the cached semantic block for the current turn without issuing a new request. */
-  semanticContext(sessionID: string): Promise<string>;
+  /** Start recall and let a queued turn retain its lookup without retaining the prompt. */
+  primeSemanticContext(sessionID: string, promptText: string): SemanticLookup | undefined;
+  /** Read a lookup on its original branch, defaulting to the session's latest turn. */
+  semanticContext(sessionID: string, lookup?: SemanticLookup): Promise<string>;
   /** Drop the cached semantic block for this session. */
   forgetSemanticContext(sessionID: string): void;
   /** The `claude_mem_search` tool body. */
@@ -562,8 +572,8 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       });
     },
 
-    async captureUserPrompt(sessionID, promptText, observerModel, observerProvider) {
-      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel, observerProvider);
+    async captureUserPrompt(sessionID, promptText, observerModel, observerProvider, messageID) {
+      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel, observerProvider, messageID);
     },
 
     async captureAssistantMessage(sessionID, messageText) {
@@ -634,10 +644,11 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       void entry.request.then((context) => {
         if (!context) entry.failedAt = Date.now();
       });
+      return { scope, request: entry.request };
     },
 
-    semanticContext(sessionID) {
-      const entry = semanticByOpenCodeSessionId.get(contextKeyFor(sessionID));
+    semanticContext(sessionID, lookup) {
+      const entry = lookup ?? semanticByOpenCodeSessionId.get(contextKeyFor(sessionID));
       return entry && entry.scope === branchScope(checkoutHead(ctx.directory)) ? entry.request : Promise.resolve("");
     },
 

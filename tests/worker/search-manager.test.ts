@@ -1099,20 +1099,21 @@ describe('SearchManager obs_type category scope', () => {
   });
 
   it('keeps a blank repeated obs_type as no filter', () => {
-    expect(resolve(null, ['', ''])).toEqual({ category: null, effectiveObsType: ['', ''] });
-    expect(resolve(null, [',', ''])).toEqual({ category: null, effectiveObsType: [',', ''] });
-    expect(resolve(null, [',,', ' '])).toEqual({ category: null, effectiveObsType: [',,', ' '] });
-    expect(resolve(null, ' , ')).toEqual({ category: null, effectiveObsType: ' , ' });
+    for (const value of [['', ''], [',', ''], [',,', ' '], ' , ']) {
+      expect(resolve(null, value)).toEqual({ category: null, effectiveObsType: undefined });
+    }
   });
 
   it('trims repeated obs_type values without splitting on commas', () => {
-    expect(resolve(null, [' bugfix ', 'type,with,commas'])).toEqual({
-      category: 'observations',
-      effectiveObsType: ['bugfix', 'type,with,commas'],
-    });
+    for (const type of [null, 'observations']) {
+      expect(resolve(type, [' bugfix ', 'type,with,commas', ' '])).toEqual({
+        category: 'observations',
+        effectiveObsType: ['bugfix', 'type,with,commas'],
+      });
+    }
   });
 
   it('leaves the category selector alone when type names one', () => {
-    expect(resolve('sessions', 'bugfix')).toEqual({ category: 'sessions', effectiveObsType: 'bugfix' });
+    expect(resolve('sessions', 'bugfix')).toEqual({ category: 'sessions', effectiveObsType: ['bugfix'] });
   });
 });

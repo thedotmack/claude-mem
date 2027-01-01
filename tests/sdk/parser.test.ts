@@ -63,6 +63,28 @@ describe('parseAgentXml — observations', () => {
     }
   });
 
+  it('accepts a skip sentinel written as an opening and closing tag', () => {
+    const cases: Array<[string, string | null]> = [
+      ['<skip_summary reason="noise"></skip_summary>', 'noise'],
+      ['<skip_summary></skip_summary>', null],
+      ['<skip_summary>\n  routine read\n</skip_summary>', null],
+      ['<skip_summary><![CDATA[routine read]]></skip_summary>', null],
+    ];
+    for (const [raw, reason] of cases) {
+      const result = parseAgentXml(raw);
+      if (!result.valid) throw new Error(`Expected a valid skip sentinel: ${raw}`);
+      expect(result.observations).toEqual([]);
+      expect(result.summary?.skipped).toBe(true);
+      expect(result.summary?.skip_reason).toBe(reason);
+    }
+  });
+
+  it('does not read a skip sentinel that is cut off or holds a record as a skip', () => {
+    expect(parseAgentXml('<skip_summary>').valid).toBe(false);
+    const result = expectObservation('<skip_summary><observation><type>discovery</type><title>Kept</title></observation></skip_summary>');
+    expect(result[0].title).toBe('Kept');
+  });
+
   it('preserves an observation that documents a skip sentinel inside its narrative', () => {
     const narrative = '<![CDATA[The observer returned <skip_summary reason="no change"/> for bookkeeping.]]>';
     const result = expectObservation(`<observation><type>discovery</type><title>Skip behavior</title><narrative>${narrative}</narrative></observation>`);
@@ -650,6 +672,40 @@ describe('parseAgentXml — concept keyword emitted as the type (#3606)', () => 
 
     expect(result[0].type).toBe('discovery');
     expect(result[0].concepts).toEqual(['pattern']);
+  });
+
+  // Injection matches types and concepts exactly, so capitals hid the note.
+  it('stores a capitalized type and concepts under the ids the mode declares', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha', 'how-it-works']);
+    const result = expectObservation(`<observation>
+      <type>Bugfix</type>
+      <title>Session token refresh</title>
+      <concepts>
+        <concept>Gotcha</concept>
+        <concept>How-It-Works: the refresh runs first</concept>
+        <concept>BUGFIX</concept>
+        <concept>Team Term</concept>
+      </concepts>
+    </observation>
+    <observation><type>GOTCHA</type><title>Inline comments</title></observation>`);
+
+    expect(result[0].type).toBe('bugfix');
+    expect(result[0].concepts).toEqual(['gotcha', 'how-it-works', 'Team Term']);
+    expect(result[1].type).toBe('discovery');
+    expect(result[1].concepts).toEqual(['gotcha']);
+  });
+
+  it('keeps the capitals a mode declares and those of an undeclared type', () => {
+    useMode(['Decision', 'discovery'], ['Risk']);
+    const result = expectObservation(`<observation>
+      <type>decision</type><title>Declared with a capital</title>
+      <concepts><concept>risk</concept></concepts>
+    </observation>
+    <observation><type>Sample-Gate</type><title>Undeclared</title></observation>`);
+
+    expect(result[0].type).toBe('Decision');
+    expect(result[0].concepts).toEqual(['Risk']);
+    expect(result[1].type).toBe('Sample-Gate');
   });
 
   it('leaves a non-concept unknown type as emitted', () => {

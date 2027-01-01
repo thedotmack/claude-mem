@@ -5,6 +5,6 @@
     "rootDir": "..",
     "types": []
   },
-  "include": ["./**/*", "../memory-search-contract.ts"],
+  "include": ["./**/*", "../i18n/locale.ts", "../memory-search-contract.ts", "../update-check-contract.ts"],
   "exclude": []
 }

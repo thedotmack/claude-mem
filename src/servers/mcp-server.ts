@@ -51,9 +51,9 @@ import { getWorkerBaseUrl, getWorkerPort, workerHttpRequest, resolveWorkerScript
 import { isLoopbackHostname } from '../shared/worker-url.js';
 import { ensureWorkerStarted } from '../services/worker-spawner.js';
 import { searchCodebase, formatSearchResults } from '../services/smart-file-read/search.js';
-import { parseFile, formatFoldedView, unfoldSymbol, formatAvailableSymbols } from '../services/smart-file-read/parser.js';
+import { parseFile, explainNoSymbols, formatFoldedView, unfoldSymbol, formatAvailableSymbols } from '../services/smart-file-read/parser.js';
 import { treeSitterCliUnavailableMessage } from '../services/smart-file-read/tree-sitter-bin-path.js';
-import { resolveWithinWorkspace } from '../services/smart-file-read/workspace-path.js';
+import { resolveSearchTarget, resolveWithinWorkspace } from '../services/smart-file-read/workspace-path.js';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT } from '../shared/review-stack.js';
@@ -102,7 +102,7 @@ import { parseProjectList, projectsQueryValues } from '../shared/project-list.js
 import { postCorpusRequestOverSse } from './corpus-worker-stream.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
-import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
+import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, withMissingObservationIds, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
 import { ACCESS_REQUEST_ANSWERS } from '../shared/access-requests.js';
 import { TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_STATUSES } from '../services/work-view/top-of-mind-lists.mjs';
@@ -257,7 +257,10 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     const text = await response.text();
     return endpoint === '/api/work-state' ? formatWorkStateMcpResponse(text) : mcpTextResult(text);
   }
-  return formatWorkerMcpResponse(workerResultPurpose(endpoint, Boolean(opts.body)), await response.json());
+  const payload = await response.json();
+  const result = formatWorkerMcpResponse(workerResultPurpose(endpoint, Boolean(opts.body)), payload);
+  return endpoint === '/api/observations/batch' && opts.body
+    ? withMissingObservationIds(result, opts.body, payload) : result;
 }
 
 /**
@@ -883,11 +886,11 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'timeline',
-    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps. Params: anchor OR query, depth_before, depth_after, project',
+    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps, or a P-prefixed prompt ID (e.g. P7) for the work around a prompt. Params: anchor OR query, depth_before, depth_after, project',
     inputSchema: {
       type: 'object',
       properties: {
-        anchor: { type: ['number', 'string'], description: 'Observation ID (string ID in server runtime) or S-prefixed session summary ID (worker only)' },
+        anchor: { type: ['number', 'string'], description: 'Observation ID (string ID in server runtime), or S-prefixed session summary ID or P-prefixed prompt ID (worker only)' },
         query: { type: 'string', description: 'Query to find anchor automatically' },
         depth_before: { type: 'number', description: 'Items before anchor (default 3)' },
         depth_after: { type: 'number', description: 'Items after anchor (default 3)' },
@@ -954,7 +957,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
           type: 'array',
           maxItems: 100,
           items: { type: ['number', 'string'] },
-          description: 'Tool-use ids to fetch (required, at most 100; split larger selections). For #T42 in get_observations or deep search, pass the number 42. Never reuse observation IDs. Also accepts opaque tool_use_id strings.'
+          description: 'Tool-use ids to fetch (required, at most 100; split larger selections). For #T42 in get_observations or deep search, pass "#T42" or the number 42. Never reuse observation IDs. Also accepts opaque tool_use_id strings.'
         },
         limit: { type: 'number', description: 'Max rows to return (default 100, max 200)' },
         project: { type: 'string', description: 'Filter by project name' },
@@ -1377,7 +1380,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         },
         path: {
           type: 'string',
-          description: 'Root directory to search (default: current working directory)'
+          description: 'Directory, or a single file, to search (default: current working directory)'
         },
         max_results: {
           type: 'number',
@@ -1385,14 +1388,15 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         },
         file_pattern: {
           type: 'string',
-          description: 'Substring filter for file paths (e.g. ".ts", "src/services"). It is matched against paths below `path`, relative to the searched directory, so with path "./src" use "services", not the reported "src/services".'
+          description: 'Filter for file paths: part of a path (e.g. ".ts", "src/services") or a glob (e.g. "*.test.ts", "services/**/*.{ts,tsx}"). It is matched against paths below `path`, relative to the searched directory, so with path "./src" use "services", not the reported "src/services".'
         }
       },
       required: ['query']
     },
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     handler: async (args: any) => {
-      const rootDir = await resolveWithinWorkspace(args.path || getRequestCwd(), getRequestCwd());
+      const { rootDir, onlyFile } = await resolveSearchTarget(
+        await resolveWithinWorkspace(args.path || getRequestCwd(), getRequestCwd()), args.path);
       // Check the CLI before any parsing (#4758): with a broken install,
       // symbol extraction stalls on build/query timeouts, so skip it up
       // front while keeping path matches, which need no tree-sitter.
@@ -1400,6 +1404,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       const result = await searchCodebase(rootDir, args.query, {
         maxResults: args.max_results || 20,
         filePattern: args.file_pattern,
+        onlyFile,
         skipSymbolExtraction: unavailableCli !== null,
       });
       // smart_outline and smart_unfold resolve file_path from the workspace, so
@@ -1468,7 +1473,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       return {
         content: [{
           type: 'text' as const,
-          text: `Could not parse ${args.file_path}. File may be unsupported or empty.`
+          text: explainNoSymbols(parsed, content, args.file_path)
         }]
       };
     }
@@ -1505,7 +1510,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       return {
         content: [{
           type: 'text' as const,
-          text: `Could not parse ${args.file_path}. File may use an unsupported language or be empty.`
+          text: explainNoSymbols(parsed, content, args.file_path)
         }]
       };
     }

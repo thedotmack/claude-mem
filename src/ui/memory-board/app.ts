@@ -5,7 +5,16 @@ import {
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import { epochMs } from '../epoch-ms.js';
 import { KNOWN_OBSERVATION_TYPES } from '../memory-search-contract.js';
-import { detectLocale, getStrings, type BoardLocale } from './i18n.js';
+import { CLAUDE_MEM_FEEDBACK_URL, CLAUDE_MEM_RELEASES_URL } from '../update-check-contract.js';
+import {
+  LANGUAGE_STORAGE_KEY,
+  LOCALE_NAMES,
+  LOCALES,
+  detectLocale,
+  getStrings,
+  parseBoardLocale,
+  type BoardLocale,
+} from './i18n.js';
 import type {
   MemoryBoardAddResult,
   MemoryBoardBackupResult,
@@ -15,6 +24,7 @@ import type {
   MemoryBoardPageResult,
   MemoryBoardSession,
   MemoryBoardSummary,
+  MemoryBoardUpdateCheckResult,
 } from './types.js';
 
 const app = new App({ name: 'Claude-Mem Memory Board', version: '1.0.0' }, {});
@@ -42,8 +52,10 @@ interface BoardState {
   project: string;
   obsType: string;
   loading: boolean;
-  loadingMore: boolean;
-  loadMoreError: string;
+  loadingMoreSection: ActiveTab | null;
+  loadMoreError: { section: ActiveTab; message: string } | null;
+  checkingUpdate: boolean;
+  updateResult: MemoryBoardUpdateCheckResult | null;
   busyAction: boolean;
   error: string;
   toast: string;
@@ -54,17 +66,37 @@ interface BoardState {
   data: MemoryBoardDashboardData | null;
 }
 
+function readSavedLocale(): BoardLocale | null {
+  try {
+    return parseBoardLocale(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedLocale(locale: BoardLocale): void {
+  try {
+    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, locale);
+  } catch {
+    // Sandboxed MCP App iframes may block storage access; keep the choice in memory.
+  }
+}
+
+const initialSavedLocale = readSavedLocale();
+
 const state: BoardState = {
-  locale: detectLocale(),
-  manualLocale: false,
+  locale: initialSavedLocale ?? detectLocale(),
+  manualLocale: initialSavedLocale !== null,
   tab: 'observations',
   query: '',
   queryInput: '',
   project: 'all',
   obsType: 'all',
   loading: true,
-  loadingMore: false,
-  loadMoreError: '',
+  loadingMoreSection: null,
+  loadMoreError: null,
+  checkingUpdate: false,
+  updateResult: null,
   busyAction: false,
   error: '',
   toast: '',
@@ -76,7 +108,17 @@ const state: BoardState = {
 };
 
 let fetchSeq = 0;
+let updateSeq = 0;
 let toastTimer: number | null = null;
+let composing = false;
+let renderAfterComposition = false;
+
+function currentFilterKey(): string {
+  return `${state.query}\0${state.project}\0${state.obsType}`;
+}
+
+let awaitingToolResult = true;
+let expectedToolResultFilterKey = currentFilterKey();
 
 function strings() {
   return getStrings(state.locale);
@@ -207,10 +249,13 @@ function applySearchAndFetch(): void {
   void fetchDashboard();
 }
 
-async function fetchDashboard(silent = false): Promise<void> {
+async function fetchDashboard(silent = false, source: 'user' | 'host' = 'user'): Promise<void> {
+  if (source === 'user') {
+    awaitingToolResult = false;
+  }
   const seq = ++fetchSeq;
-  state.loadingMore = false;
-  state.loadMoreError = '';
+  state.loadingMoreSection = null;
+  state.loadMoreError = null;
   if (!silent) {
     state.loading = true;
     state.error = '';
@@ -249,11 +294,11 @@ async function fetchDashboard(silent = false): Promise<void> {
 
 async function handleLoadMore(): Promise<void> {
   const d = state.data;
-  if (!d || state.loadingMore || state.loading) return;
+  const section = state.tab;
+  if (!d || state.loading || state.loadingMoreSection === section) return;
   const p = d.pagination;
   if (!p) return;
 
-  const section = state.tab;
   const hasMore =
     section === 'observations'
       ? p.observationsHasMore
@@ -262,9 +307,12 @@ async function handleLoadMore(): Promise<void> {
         : p.sessionsHasMore;
   if (!hasMore) return;
 
+  awaitingToolResult = false;
   const seq = fetchSeq;
-  state.loadingMore = true;
-  state.loadMoreError = '';
+  state.loadingMoreSection = section;
+  if (state.loadMoreError?.section === section) {
+    state.loadMoreError = null;
+  }
   render();
 
   const args: Record<string, unknown> = {
@@ -294,11 +342,11 @@ async function handleLoadMore(): Promise<void> {
     const sc = typedRes?.structuredContent;
     if (!isPageResult(sc)) {
       const msg = typedRes?.content?.map((c) => c.text).filter(Boolean).join(' ') || strings().noDataError;
-      state.loadMoreError = strings().loadMoreFailed(msg);
+      state.loadMoreError = { section, message: strings().loadMoreFailed(msg) };
       return;
     }
     if (sc.error) {
-      state.loadMoreError = strings().loadMoreFailed(sc.error);
+      state.loadMoreError = { section, message: strings().loadMoreFailed(sc.error) };
       return;
     }
     if (sc.section === 'observations') {
@@ -318,10 +366,15 @@ async function handleLoadMore(): Promise<void> {
     }
   } catch (err: unknown) {
     if (seq !== fetchSeq) return;
-    state.loadMoreError = strings().loadMoreFailed(err instanceof Error ? err.message : String(err));
+    state.loadMoreError = {
+      section,
+      message: strings().loadMoreFailed(err instanceof Error ? err.message : String(err)),
+    };
   } finally {
     if (seq === fetchSeq) {
-      state.loadingMore = false;
+      if (state.loadingMoreSection === section) {
+        state.loadingMoreSection = null;
+      }
       render();
     }
   }
@@ -433,14 +486,100 @@ async function handleBackup(): Promise<void> {
   }
 }
 
-async function handleOpenWebViewer(): Promise<void> {
-  const url = state.data?.worker?.viewerUrl || '';
+async function openExternalUrl(url: string): Promise<void> {
   if (!isSafeHttpUrl(url)) return;
   try {
     await app.openLink({ url });
   } catch {
     showToast(strings().openLinkFallback(url));
   }
+}
+
+async function handleOpenWebViewer(): Promise<void> {
+  await openExternalUrl(state.data?.worker?.viewerUrl || '');
+}
+
+async function handleCheckUpdate(force = false): Promise<void> {
+  if (state.checkingUpdate) return;
+  const seq = ++updateSeq;
+  state.checkingUpdate = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'app_check_update',
+      arguments: force ? { force: true } : {},
+    });
+    if (seq !== updateSeq) return;
+    const typedRes = res as { structuredContent?: MemoryBoardUpdateCheckResult; content?: Array<{ text?: string }> };
+    const sc = typedRes?.structuredContent;
+    if (sc && typeof sc === 'object' && typeof sc.ok === 'boolean') {
+      state.updateResult = sc;
+    } else {
+      const msg = typedRes?.content?.map((c) => c.text).filter(Boolean).join(' ') || 'unknown error';
+      state.updateResult = { ok: false, error: msg };
+    }
+  } catch (err: unknown) {
+    if (seq !== updateSeq) return;
+    state.updateResult = { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (seq === updateSeq) {
+      state.checkingUpdate = false;
+      render();
+    }
+  }
+}
+
+async function handleCopyUpdateCommand(command: string): Promise<void> {
+  if (!command) return;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(command);
+      showToast(strings().copiedCommandToast);
+      return;
+    }
+  } catch {
+    // Sandboxed iframe may block clipboard API; fall through to readable toast.
+  }
+  showToast(strings().copyCommandFallback(command));
+}
+
+function renderUpdateBanner(): string {
+  const res = state.updateResult;
+  if (!res) return '';
+  const t = strings();
+  if (!res.ok) {
+    return `
+      <div class="update-banner update-banner--error" role="alert">
+        <div class="update-banner-text">${escapeHtml(t.updateCheckFailed(res.error))}</div>
+        <div class="update-banner-actions">
+          <button type="button" class="btn" data-action="check-update-force" ${state.checkingUpdate ? 'disabled' : ''}>${escapeHtml(t.retry)}</button>
+          <button type="button" class="btn-icon" data-action="dismiss-update" aria-label="${escapeHtml(t.btnDismiss)}">✕</button>
+        </div>
+      </div>`;
+  }
+  const releaseUrl = isSafeHttpUrl(res.releaseUrl) ? res.releaseUrl : CLAUDE_MEM_RELEASES_URL;
+  if (res.status === 'update-available') {
+    return `
+      <div class="update-banner update-banner--available" role="status">
+        <div class="update-banner-main">
+          <strong>${escapeHtml(t.updateAvailable(res.currentVersion, res.latestVersion))}</strong>
+          <code class="update-cmd">${escapeHtml(res.updateCommand)}</code>
+        </div>
+        <div class="update-banner-actions">
+          <button type="button" class="btn btn-primary" data-action="copy-update-cmd" data-cmd="${escapeHtml(res.updateCommand)}">${escapeHtml(t.btnCopyCommand)}</button>
+          <button type="button" class="btn" data-action="open-external" data-url="${escapeHtml(releaseUrl)}">${escapeHtml(t.btnReleaseNotes)}</button>
+          <button type="button" class="btn-icon" data-action="dismiss-update" aria-label="${escapeHtml(t.btnDismiss)}">✕</button>
+        </div>
+      </div>`;
+  }
+  return `
+    <div class="update-banner update-banner--ok" role="status">
+      <div class="update-banner-text">${escapeHtml(t.updateUpToDate(res.currentVersion))}</div>
+      <div class="update-banner-actions">
+        <button type="button" class="btn" data-action="open-external" data-url="${escapeHtml(releaseUrl)}">${escapeHtml(t.btnReleaseNotes)}</button>
+        <button type="button" class="btn-icon" data-action="dismiss-update" aria-label="${escapeHtml(t.btnDismiss)}">✕</button>
+      </div>
+    </div>`;
 }
 
 function renderErrorBox(title: string, detail: string): string {
@@ -457,11 +596,13 @@ function renderPaginationFooter(shown: number, total: number | null, hasMore: bo
   const t = strings();
   const showUnfilteredTotal = !state.query && state.project === 'all' && (state.tab !== 'observations' || state.obsType === 'all');
   const countText = t.showingCount(shown, showUnfilteredTotal ? total : null);
-  const errorHtml = state.loadMoreError
-    ? `<div class="load-more-error" role="alert">${escapeHtml(state.loadMoreError)}</div>`
+  const isLoadingSection = state.loadingMoreSection === state.tab;
+  const sectionError = state.loadMoreError?.section === state.tab ? state.loadMoreError.message : '';
+  const errorHtml = sectionError
+    ? `<div class="load-more-error" role="alert">${escapeHtml(sectionError)}</div>`
     : '';
   const buttonHtml = hasMore
-    ? `<button class="btn" data-action="load-more" ${state.loadingMore ? 'disabled' : ''}>${escapeHtml(state.loadingMore ? t.loadingMore : (state.loadMoreError ? t.retry : t.btnLoadMore))}</button>`
+    ? `<button class="btn" data-action="load-more" ${isLoadingSection ? 'disabled' : ''}>${escapeHtml(isLoadingSection ? t.loadingMore : (sectionError ? t.retry : t.btnLoadMore))}</button>`
     : '';
   return `
     <div class="load-more-bar">
@@ -488,7 +629,7 @@ function renderContent(): string {
   }
 
   if (state.tab === 'observations') {
-    const obsError = state.query ? errors.search : errors.observations;
+    const obsError = errors.observations || (state.query ? errors.search : undefined);
     if (obsError) {
       return renderErrorBox(state.query ? t.searchErrorTitle : t.observationsErrorTitle, obsError);
     }
@@ -551,7 +692,7 @@ function renderContent(): string {
   }
 
   if (state.tab === 'summaries') {
-    const sumError = state.query ? errors.search : errors.summaries;
+    const sumError = errors.summaries || (state.query ? errors.search : undefined);
     if (sumError) {
       return renderErrorBox(state.query ? t.searchErrorTitle : t.summariesErrorTitle, sumError);
     }
@@ -613,13 +754,34 @@ function renderContent(): string {
   return `<div class="card-list">${cards}</div>${renderPaginationFooter(d.sessions.length, d.stats.sessions, Boolean(d.pagination?.sessionsHasMore))}`;
 }
 
+/** The field being typed in and its caret, to give back once a render has replaced the field. */
+function keepTypingPlace(): () => void {
+  const typed = document.activeElement;
+  if (!(typed instanceof HTMLInputElement || typed instanceof HTMLTextAreaElement)) return () => {};
+  const { id, selectionStart, selectionEnd, selectionDirection, scrollTop } = typed;
+  return () => {
+    const field = document.getElementById(id);
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined);
+    field.scrollTop = scrollTop;
+  };
+}
+
 function render(): void {
+  // Replacing the field would end the IME's composition and lose what it holds.
+  if (composing) {
+    renderAfterComposition = true;
+    return;
+  }
   const root = document.getElementById('app');
   if (!root) return;
+  const restoreTypingPlace = keepTypingPlace();
   const t = strings();
   const d = state.data;
   const online = Boolean(d?.worker?.online);
   const projects = d?.projects || [];
+  const disabled = state.busyAction ? 'disabled' : '';
   const hasViewer = Boolean(d?.worker?.viewerUrl && isSafeHttpUrl(d.worker.viewerUrl));
   const dbSizeLabel = d?.stats?.dbSizeBytes !== null && d?.stats?.dbSizeBytes !== undefined
     ? formatBytes(d.stats.dbSizeBytes)
@@ -651,7 +813,7 @@ function render(): void {
         </select>`
       : '';
 
-  document.documentElement.lang = state.locale === 'zh' ? 'zh-CN' : 'en';
+  document.documentElement.lang = state.locale;
 
   root.innerHTML = `
     <div class="shell">
@@ -665,16 +827,24 @@ function render(): void {
           ${d ? `<div class="brand-sub">${escapeHtml(t.subtitle(dbSizeLabel, d.worker.port))}</div>` : ''}
         </div>
         <div class="actions">
-          <button class="btn btn-primary" data-action="open-modal">${escapeHtml(t.btnAddMemory)}</button>
-          <button class="btn" data-action="backup" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnBackup)}</button>
+          <button class="btn btn-primary" data-action="open-modal" ${disabled}>${escapeHtml(t.btnAddMemory)}</button>
+          <button class="btn" data-action="backup" ${disabled}>${escapeHtml(t.btnBackup)}</button>
+          <button class="btn" data-action="check-update" ${state.checkingUpdate ? 'disabled' : ''}>${escapeHtml(state.checkingUpdate ? t.checkingUpdate : t.btnCheckUpdate)}</button>
+          <button class="btn" data-action="open-feedback">${escapeHtml(t.btnFeedback)}</button>
           ${hasViewer ? `<button class="btn" data-action="open-web">${escapeHtml(t.btnWebViewer)}</button>` : ''}
           <button class="btn" data-action="refresh">${escapeHtml(t.btnRefresh)}</button>
-          <button class="btn btn-lang" data-action="toggle-locale">${state.locale === 'zh' ? 'EN' : '中文'}</button>
+          <select id="locale-select" class="btn btn-lang" aria-label="${escapeHtml(t.languageLabel)}">
+            ${LOCALES.map(
+              (loc) =>
+                `<option value="${escapeHtml(loc)}" ${state.locale === loc ? 'selected' : ''}>${escapeHtml(LOCALE_NAMES[loc])}</option>`,
+            ).join('')}
+          </select>
         </div>
       </header>
 
       ${globalErrorBanner}
       ${statsErrorBanner}
+      ${renderUpdateBanner()}
 
       <section class="stats-grid">
         <button type="button" class="stat-card stat-card-btn ${state.tab === 'observations' ? 'active' : ''}" data-tab="observations">
@@ -732,22 +902,22 @@ function render(): void {
         <div class="modal" role="dialog" aria-modal="true">
           <div class="modal-head">
             <h3>${escapeHtml(t.modalTitle)}</h3>
-            <button type="button" class="btn-icon" data-action="close-modal" aria-label="${escapeHtml(t.btnCancel)}">✕</button>
+            <button type="button" class="btn-icon" data-action="close-modal" ${disabled} aria-label="${escapeHtml(t.btnCancel)}">✕</button>
           </div>
           ${state.modalError ? `<div class="modal-error" role="alert">${escapeHtml(state.modalError)}</div>` : ''}
           <form id="add-form" class="modal-form">
             <label>${escapeHtml(t.fieldTitle)}
-              <input id="f-title" class="input" required placeholder="${escapeHtml(t.fieldTitlePlaceholder)}" value="${escapeHtml(state.draft.title)}" />
+              <input id="f-title" ${disabled} class="input" required placeholder="${escapeHtml(t.fieldTitlePlaceholder)}" value="${escapeHtml(state.draft.title)}" />
             </label>
             <label>${escapeHtml(t.fieldProject)}
-              <input id="f-project" class="input" value="${escapeHtml(state.draft.project)}" placeholder="global" />
+              <input id="f-project" ${disabled} class="input" value="${escapeHtml(state.draft.project)}" placeholder="global" />
             </label>
             <label>${escapeHtml(t.fieldContent)}
-              <textarea id="f-content" class="input textarea" rows="4" required placeholder="${escapeHtml(t.fieldContentPlaceholder)}">${escapeHtml(state.draft.content)}</textarea>
+              <textarea id="f-content" ${disabled} class="input textarea" rows="4" required placeholder="${escapeHtml(t.fieldContentPlaceholder)}">${escapeHtml(state.draft.content)}</textarea>
             </label>
             <div class="modal-foot">
-              <button type="button" class="btn" data-action="close-modal" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnCancel)}</button>
-              <button type="submit" class="btn btn-primary" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnSave)}</button>
+              <button type="button" class="btn" data-action="close-modal" ${disabled}>${escapeHtml(t.btnCancel)}</button>
+              <button type="submit" class="btn btn-primary" ${disabled}>${escapeHtml(t.btnSave)}</button>
             </div>
           </form>
         </div>
@@ -759,6 +929,7 @@ function render(): void {
   `;
 
   bindEvents();
+  restoreTypingPlace();
 }
 
 function bindEvents(): void {
@@ -768,7 +939,6 @@ function bindEvents(): void {
       if (nextTab === state.tab) return;
       state.tab = nextTab;
       state.confirmDeleteId = null;
-      state.loadMoreError = '';
       render();
     });
   });
@@ -798,12 +968,23 @@ function bindEvents(): void {
         }
       } else if (action === 'backup') {
         void handleBackup();
+      } else if (action === 'check-update') {
+        void handleCheckUpdate(false);
+      } else if (action === 'check-update-force') {
+        void handleCheckUpdate(true);
+      } else if (action === 'dismiss-update') {
+        state.updateResult = null;
+        render();
+      } else if (action === 'copy-update-cmd') {
+        const cmd = (el as HTMLElement).dataset.cmd || '';
+        void handleCopyUpdateCommand(cmd);
+      } else if (action === 'open-feedback') {
+        void openExternalUrl(CLAUDE_MEM_FEEDBACK_URL);
+      } else if (action === 'open-external') {
+        const url = (el as HTMLElement).dataset.url || '';
+        void openExternalUrl(url);
       } else if (action === 'open-web') {
         void handleOpenWebViewer();
-      } else if (action === 'toggle-locale') {
-        state.manualLocale = true;
-        state.locale = state.locale === 'zh' ? 'en' : 'zh';
-        render();
       } else if (action === 'open-modal') {
         if (!state.draft.title && !state.draft.content) {
           resetDraft();
@@ -812,7 +993,7 @@ function bindEvents(): void {
         }
         state.modalOpen = true;
         render();
-      } else if (action === 'close-modal') {
+      } else if (action === 'close-modal' && !state.busyAction) {
         if (ev.target === el || (el as HTMLElement).tagName === 'BUTTON') {
           state.modalOpen = false;
           resetDraft();
@@ -844,6 +1025,16 @@ function bindEvents(): void {
   const contentInput = document.getElementById('f-content') as HTMLTextAreaElement | null;
   contentInput?.addEventListener('input', () => {
     state.draft.content = contentInput.value;
+  });
+
+  const localeSel = document.getElementById('locale-select') as HTMLSelectElement | null;
+  localeSel?.addEventListener('change', () => {
+    const nextLocale = parseBoardLocale(localeSel.value);
+    if (!nextLocale) return;
+    state.manualLocale = true;
+    state.locale = nextLocale;
+    writeSavedLocale(nextLocale);
+    render();
   });
 
   const typeSel = document.getElementById('type-select') as HTMLSelectElement | null;
@@ -882,6 +1073,16 @@ function bindEvents(): void {
   });
 }
 
+document.addEventListener('compositionstart', () => {
+  composing = true;
+});
+document.addEventListener('compositionend', () => {
+  composing = false;
+  if (!renderAfterComposition) return;
+  renderAfterComposition = false;
+  render();
+});
+
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape' && state.modalOpen && !state.busyAction) {
@@ -894,21 +1095,33 @@ document.addEventListener('keydown', (e) => {
 // Register handlers BEFORE connect() per MCP Apps spec
 app.ontoolinput = ({ arguments: args }) => {
   const input = args as { query?: unknown; project?: unknown; obsType?: unknown } | undefined;
+  const { query, project, obsType } = state;
   if (typeof input?.query === 'string') {
     state.query = input.query;
     state.queryInput = input.query;
   }
   if (typeof input?.project === 'string' && input.project.trim()) state.project = input.project.trim();
   if (typeof input?.obsType === 'string' && input.obsType.trim()) state.obsType = input.obsType.trim();
-  if (!state.data) {
+  awaitingToolResult = true;
+  expectedToolResultFilterKey = currentFilterKey();
+  if (state.query !== query || state.project !== project || state.obsType !== obsType) {
+    // The host sends these once the board is connected, when boot() has already asked for the unfiltered board.
+    // Ask again, so that reply cannot replace the results these filters describe.
+    void fetchDashboard(false, 'host');
+  } else if (!state.data) {
     state.loading = true;
     render();
   }
 };
 
 app.ontoolresult = (result) => {
+  if (!awaitingToolResult || currentFilterKey() !== expectedToolResultFilterKey) return;
   const sc = (result as { structuredContent?: unknown })?.structuredContent;
   if (isDashboardData(sc)) {
+    awaitingToolResult = false;
+    ++fetchSeq;
+    state.loadingMoreSection = null;
+    state.loadMoreError = null;
     state.data = sc;
     state.loading = false;
     state.error = '';
@@ -939,7 +1152,7 @@ async function boot(): Promise<void> {
     render();
   }
   if (!state.data) {
-    await fetchDashboard();
+    await fetchDashboard(false, 'host');
   }
 }
 

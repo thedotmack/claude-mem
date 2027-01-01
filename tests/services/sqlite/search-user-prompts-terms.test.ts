@@ -41,6 +41,11 @@ describe('searchUserPrompts with several terms', () => {
     expect(promptTexts('auth bug')).toEqual(['fix the bug in the auth module']);
   });
 
+  it('ignores punctuation around the words, as observations do', () => {
+    expect(promptTexts('auth, bug?')).toEqual(['fix the bug in the auth module']);
+    expect(promptTexts('payload，优先？')).toEqual(['payload优先使用LLM']);
+  });
+
   it('matches a mixed-script prompt term by term', () => {
     expect(promptTexts('payload 优先')).toEqual(['payload优先使用LLM']);
   });

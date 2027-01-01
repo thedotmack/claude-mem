@@ -340,9 +340,10 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     if (!groups.has(id)) {
       const label = platformLabel(platform);
       const lifecycle = session && agentId ? lifecycleKey(platform, session.content_session_id, agentId) : null;
-      // Claude Code sets agent_id only inside a subagent. Other hosts (Codex)
-      // also tag the main thread, so their groups keep the per-prompt layout.
-      const isSubagent = Boolean(lifecycle && platform === 'claude');
+      // Claude Code only tags child threads. Muse Code marks a child with
+      // agent_type = 'subagent'. Other hosts (Codex) can tag the main thread.
+      const isSubagent = Boolean(lifecycle && (platform === 'claude'
+        || (platform === 'muse-code' && agentType === 'subagent')));
       const launch = launches.get(lifecycle) ?? null;
       const backgroundStart = launch?.isAsync ? launch.launchedAtEpoch : null;
       groups.set(id, {
@@ -379,8 +380,8 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     return null;
   }
 
-  function addActivity(group, entry) {
-    group.lastActivityEpoch = Math.max(group.lastActivityEpoch, entry.atEpoch ?? 0);
+  function addActivity(group, entry, agentEpoch = entry.atEpoch) {
+    group.lastActivityEpoch = Math.max(group.lastActivityEpoch, agentEpoch ?? 0);
     group.activity.push(entry);
     activity.push({ ...entry, agentGroupId: group.id });
   }
@@ -453,7 +454,12 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     // no call links it, and when only an older write links one: the group is credited to that older write's session
     // (`latest-linked-update-author` above), but this row is the newest write, which that session may not have made.
     const writtenIn = session && event && linkedEvent?.id === event.id ? conversationKey(session) : null;
-    addActivity(group, { id: `work-state:${event?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: 'work-state', title: entry.title, detail: outcome?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
+    // Keep the newest update on the timeline. Only the linked write is evidence of activity by this agent.
+    addActivity(group, {
+      id: `work-state:${event?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: 'work-state',
+      title: entry.title, detail: outcome?.text ?? progress?.text ?? next?.text ?? null, project: entry.project,
+      at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url,
+    }, linkedEvent?.atEpoch);
   }
 
   const observationBuckets = new Map();

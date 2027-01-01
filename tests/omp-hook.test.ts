@@ -121,7 +121,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_RUNTIME', 'CLAUDE_MEM_LOCAL_API_TOKEN',
   'CLAUDE_MEM_SERVER_URL', 'CLAUDE_MEM_SERVER_API_KEY', 'CLAUDE_MEM_SERVER_PROJECT_ID',
   'CLAUDE_MEM_SERVER_BETA_URL', 'CLAUDE_MEM_SERVER_BETA_API_KEY', 'CLAUDE_MEM_SERVER_BETA_PROJECT_ID',
-  'CLAUDE_MEM_EXCLUDED_PROJECTS', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_INTERNAL',
+  'CLAUDE_MEM_EXCLUDED_PROJECTS', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_INTERNAL', 'CLAUDE_MEM_OBSERVER_ENABLED',
 ] as const;
 
 describe('OMP Claude Mem hook', () => {
@@ -526,6 +526,7 @@ describe('OMP Claude Mem hook', () => {
   // reply stays back. An enqueue time would drop the whole summary instead.
   for (const [label, laterInit, closingReply] of [
     ['a wholly private prompt', { body: { skipped: true, reason: 'private' } }, ''],
+    ['an internal notification', { body: { skipped: true, reason: 'internal_protocol' } }, ''],
     ['a prompt the worker failed to record', { status: 500 }, ''],
     ['a repeated prompt', { body: { skipped: true, reason: 'duplicate' } }, 'later reply'],
   ] as const) {
@@ -547,6 +548,72 @@ describe('OMP Claude Mem hook', () => {
       const summaries = requests.filter(request => request.path === '/api/sessions/summarize');
       expect(summaries.map(request => request.body.last_assistant_message)).toEqual([closingReply]);
       expect(summaries[0]?.body).not.toHaveProperty('enqueuedAtEpochMs');
+    });
+  }
+
+  // What the worker answers to an init, by the prompt it was sent.
+  const privateInit = (requests: CapturedRequest[]): Reply => (
+    String(requests.at(-1)?.body.prompt).startsWith('<private>') ? { body: { skipped: true, reason: 'private' } } : {}
+  );
+  const sentReplies = (requests: CapturedRequest[]): unknown[] => requests
+    .map(request => ({ ...request.body, ...(request.body.payload as object | undefined) }) as Record<string, unknown>)
+    .filter(body => 'last_assistant_message' in body)
+    .map(body => body.last_assistant_message);
+
+  for (const mode of ['worker', 'server'] as const) {
+    for (const ending of ['session_shutdown', 'session_switch', 'session_compact'] as const) {
+      it(`sends the last public reply, not a private one, on ${ending} before the next reply (${mode} mode)`, async () => {
+        if (mode === 'server') {
+          writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+            CLAUDE_MEM_RUNTIME: 'server',
+            CLAUDE_MEM_SERVER_URL: 'https://mem.example.com',
+            CLAUDE_MEM_SERVER_API_KEY: 'cmem_secret_key',
+            CLAUDE_MEM_SERVER_PROJECT_ID: 'proj-123',
+          }));
+        }
+        const requests: CapturedRequest[] = [];
+        installFetchCapture(requests, path => (
+          path === '/v1/sessions/start' ? { status: 201, body: { session: { id: 'srv-1' } } } : privateInit(requests)
+        ));
+        const handlers = registerHook();
+        const cwd = { cwd: '/tmp/omp-cut-short' };
+
+        await handlers.session_start?.();
+        await handlers.before_agent_start?.({ prompt: 'public ask' }, cwd);
+        await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'public reply' }] });
+        await handlers.before_agent_start?.({ prompt: '<private>secret ask</private>' }, cwd);
+        await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'private reply' }] });
+        await handlers.before_agent_start?.({ prompt: 'next ask' }, cwd);
+        await handlers[ending]?.();
+        await drainMicrotasks();
+
+        expect(sentReplies(requests)).toEqual(['public reply']);
+      });
+    }
+  }
+
+  // Compaction can rotate the session id before the turn has its reply.
+  for (const [label, prompt, replies, tools] of [
+    ['withholds the rest of a private turn', '<private>secret ask</private>', [''], 0],
+    ['keeps the reply of a public turn', 'public ask', ['', 'late reply'], 1],
+  ] as const) {
+    it(`${label} that was compacted halfway`, async () => {
+      const requests: CapturedRequest[] = [];
+      installFetchCapture(requests, () => privateInit(requests));
+      const handlers = registerHook();
+      const cwd = { cwd: '/tmp/omp-compacted-halfway' };
+
+      await handlers.session_start?.();
+      await handlers.before_agent_start?.({ prompt }, cwd);
+      await handlers.session_compact?.();
+      await handlers.tool_result?.({ toolName: 'read', content: 'late tool' }, cwd);
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'late reply' }] });
+      await handlers.before_agent_start?.({ prompt: 'next ask' }, cwd);
+      await handlers.session_shutdown?.();
+      await drainMicrotasks();
+
+      expect(sentReplies(requests)).toEqual([...replies]);
+      expect(requests.filter(request => request.path === '/api/sessions/observations')).toHaveLength(tools);
     });
   }
 
@@ -1472,6 +1539,14 @@ describe('OMP Claude Mem hook', () => {
         process.env.CLAUDE_MEM_INTERNAL = '1';
       }],
       ['a Windows path in another casing', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'C:\\work\\private\\**' }), 'c:\\Work\\private\\app'],
+      ['a folder ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/' }), '/work/private'],
+      ['a home folder ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '~/clients/acme/' }), join(homedir(), 'clients/acme')],
+      ['a folder name ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'secret-app/' })],
+      ['a `dir/**` ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**/' }), '/work/private'],
+      ['a Windows folder ending in a backslash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'C:\\work\\private\\' }), 'c:\\work\\private'],
+      ['a working directory ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private' }), '/work/private/'],
+      ['the root folder', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/' }), '/'],
+      ['a drive root', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'C:\\' }), 'C:/'],
     ] as ReadonlyArray<readonly [string, () => void, string?]>) {
       it(`sends nothing to the server for an excluded checkout (${label})`, async () => {
         configure();
@@ -1495,7 +1570,7 @@ describe('OMP Claude Mem hook', () => {
     }
 
     it('still sends a checkout that no exclusion pattern matches', async () => {
-      writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**,secret-*' });
+      writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**,secret-*,/,/work/public/' });
       const requests: CapturedRequest[] = [];
       installServerCapture(requests);
       const handlers = registerHook();
@@ -1579,6 +1654,27 @@ describe('OMP Claude Mem hook', () => {
       const tools = requests.filter(r => r.body.eventType === 'tool_use')
         .map(r => (r.body.payload as { tool_name: string }).tool_name);
       expect(tools).toEqual(['Read']);
+    });
+
+    it.each([
+      ['text', 'false'],
+      ['a JSON boolean', false],
+    ])('sends no event and no session end when CLAUDE_MEM_OBSERVER_ENABLED is false (%s)', async (_form, enabled) => {
+      writeServerSettings({ CLAUDE_MEM_OBSERVER_ENABLED: enabled });
+      const requests: CapturedRequest[] = [];
+      installServerCapture(requests);
+      const handlers = registerHook();
+      const cwd = '/work/acme';
+
+      await handlers.session_start?.();
+      await handlers.context?.({ messages: [] }, { cwd });
+      await handlers.before_agent_start?.({ prompt: 'deploy the app' }, { cwd });
+      await handlers.tool_result?.({ toolName: 'read', content: 'file text' }, { cwd });
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'done' }] });
+      await handlers.session_shutdown?.();
+      await drainMicrotasks();
+
+      expect(requests.map(r => r.path)).toEqual(['/v1/context', '/v1/sessions/start']);
     });
 
     it('records nothing for a wholly private prompt: no start, prompt event or tool events', async () => {

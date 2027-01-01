@@ -29,7 +29,7 @@ describe('swift-extensions', () => {
       ['Circle', 'class'], ['Circle', 'impl'], ['Array', 'impl'], ['topLevel', 'function'],
     ]);
     expect(file.symbols[1].signature).toBe('extension Circle: CustomStringConvertible');
-    expect(file.symbols[1].children?.map(s => [s.name, s.kind])).toEqual([['scaled', 'method']]);
+    expect(file.symbols[1].children?.map(s => [s.name, s.kind])).toEqual([['description', 'property'], ['scaled', 'method']]);
     expect(file.symbols[2].children?.map(s => s.name)).toEqual(['totalArea']);
   }, 120000);
 

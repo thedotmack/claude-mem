@@ -35,8 +35,13 @@ const PUBLISHING_TOOLS = [
 // Shell tools by recorded name, each with the input field that holds its
 // command, as in shellCommandOf (shared/shell-command-skip.ts). Most hosts
 // record Bash, Claude Code on Windows PowerShell, Antigravity run_command and
-// the Codex transcript watcher exec_command.
-const SHELL_COMMAND_FIELDS = { Bash: 'command', PowerShell: 'command', run_command: 'command', exec_command: 'cmd' };
+// the Codex transcript watcher exec_command. Kiro on Windows records
+// execute_pwsh, OpenClaw exec, Qwen Code run_shell_command and Hermes terminal.
+const SHELL_COMMAND_FIELDS = {
+  Bash: 'command', PowerShell: 'command', run_command: 'command', exec_command: 'cmd',
+  execute_pwsh: 'command', exec: 'command', run_shell_command: 'command', terminal: 'command',
+};
+const POWERSHELL_TOOLS = new Set(['PowerShell', 'execute_pwsh']);
 const GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
 const GITHUB_CONNECTOR_PULL_REQUEST_TOOL = 'mcp__codex_apps__github_create_pull_request';
 // Work-state fields that name work product directly. `work_product` is the
@@ -160,8 +165,9 @@ function gitUrl(product) {
 function outputText(call, response) {
   if (typeof response === 'string') return response;
   // Antigravity records a failed call as { is_error, error, result }; read those
-  // too, so the failure message is part of what the call reported.
-  if (response && typeof response === 'object') return [response.stdout, response.stderr, response.result, response.error].filter((part) => typeof part === 'string').join('\n');
+  // too, so the failure message is part of what the call reported. Hermes names
+  // the output `output` and Qwen Code `returnDisplay`.
+  if (response && typeof response === 'object') return [response.stdout, response.stderr, response.output, response.returnDisplay, response.result, response.error].filter((part) => typeof part === 'string').join('\n');
   return typeof call.tool_response === 'string' ? call.tool_response : '';
 }
 
@@ -587,7 +593,7 @@ function shellArgs(text, ps) {
 }
 
 function pullRequestTitle(command, shell) {
-  const ps = shell === 'PowerShell', unquote = ps ? unquotePowerShellWord : unquoteShellWord;
+  const ps = POWERSHELL_TOOLS.has(shell), unquote = ps ? unquotePowerShellWord : unquoteShellWord;
   const tokens = shellArgs(command, ps);
   let title;
   const accept = (raw, attached = false) => { if (raw && (attached || !raw.startsWith('-'))) { title = unquote(raw); return true; } return false; };
@@ -685,7 +691,13 @@ export function gitProductsFromCommand(command, response, out, { atEpoch = null,
 
 /** Work product recorded by one captured tool call. */
 export function productsFromToolUse(call) {
-  const input = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
+  const input = parse(call.tool_input) ?? {};
+  let response = parse(call.tool_response);
+  // Hermes returns its result as JSON text, with the output as one field.
+  if (call.tool_name === 'terminal' && typeof response === 'string') {
+    const result = parse(response);
+    if (result && typeof result === 'object') response = { ...result, is_error: !!result.exit_code };
+  }
   const sourceRef = { kind: 'tool-use', id: call.id };
   const atEpoch = call.created_at_epoch ?? null;
   if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {

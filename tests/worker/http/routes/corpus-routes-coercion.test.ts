@@ -126,6 +126,16 @@ describe('CorpusRoutes Type Coercion', () => {
     expect(mockBuild).not.toHaveBeenCalled();
   });
 
+  it('refuses a range that ends before it starts instead of building an empty corpus', async () => {
+    const { req, res, statusSpy, jsonSpy } = createMockReqRes({ name: 'reversed', dateStart: '2026-02-01', dateEnd: '2026-01-01' });
+    handler(req as Request, res as Response);
+    await flushPromises();
+
+    expect(statusSpy).toHaveBeenCalledWith(400);
+    expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'INVALID_DATE' }));
+    expect(mockBuild).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['dateStart', 'not-a-date'],
     ['date_start', 'not-a-date'],

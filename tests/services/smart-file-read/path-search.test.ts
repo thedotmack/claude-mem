@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { searchCodebase, formatSearchResults } from '../../../src/services/smart-file-read/search.js';
+import { resolveSearchTarget } from '../../../src/services/smart-file-read/workspace-path.js';
 
 async function searchFiles(files: Record<string, string>, query: string, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'smart-search-path-'));
@@ -62,6 +63,22 @@ describe('smart search path matches', () => {
     expect(result.matchingFiles).toEqual([]);
     expect(result.totalFilesScanned).toBe(1);
   }, 120000);
+  test('reads a file pattern with a * as a glob', async () => {
+    const files = Object.fromEntries([
+      'src/a.ts', 'src/a.test.ts', 'src/ui/b.tsx', 'src/ui/deep/c.ts', 'lib/a,b.js', 'app/[id]/page.ts',
+    ].map(path => [`shop/${path}`, 'const x = 1;\n']));
+    const paths = async (filePattern: string) =>
+      (await searchFiles(files, 'shop', { filePattern, skipSymbolExtraction: true })).matchingFiles.map(file => file.filePath.split(sep).slice(1).join('/')).sort();
+    expect(await paths('*.TS')).toEqual(['app/[id]/page.ts', 'src/a.test.ts', 'src/a.ts', 'src/ui/deep/c.ts']);
+    expect(await paths('*.test.ts')).toEqual(['src/a.test.ts']);
+    expect(await paths('./src/*.ts')).toEqual(['src/a.test.ts', 'src/a.ts']);
+    expect(await paths('src/**/*.{ts,tsx}')).toEqual(['src/a.test.ts', 'src/a.ts', 'src/ui/b.tsx', 'src/ui/deep/c.ts']);
+    expect(await paths('ui\\**')).toEqual(['src/ui/b.tsx', 'src/ui/deep/c.ts']);
+    expect(await paths('a,*.js')).toEqual(['lib/a,b.js']);
+    expect(await paths('[id]/*.ts')).toEqual(['app/[id]/page.ts']);
+    // Without a *, still any part of the path.
+    expect(await paths('src/ui')).toEqual(['src/ui/b.tsx', 'src/ui/deep/c.ts']);
+  }, 120000);
   test('does not return files for an unmatched query', async () => {
     const result = await search('zzzzqqqq');
     expect(result.foldedFiles).toEqual([]);
@@ -102,6 +119,22 @@ test('keeps symbol files folded and lists other path hits on one line each', asy
   expect(output).toContain('1 file matched by path only');
   expect(output.indexOf('── Folded File Views ──')).toBeLessThan(output.indexOf('── Matching Files ──'));
   expect(output.match(/📁/g)).toHaveLength(1);
+}, 120000);
+
+test('a search path can be one file, and one that does not exist is an error', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'smart-search-target-'));
+  try {
+    writeFileSync(join(dir, 'a.js'), 'export function render() { return 1; }\n');
+    writeFileSync(join(dir, 'b.js'), 'export function render() { return 2; }\n');
+    const { rootDir, onlyFile } = await resolveSearchTarget(join(dir, 'a.js'), 'a.js');
+    const result = await searchCodebase(rootDir, 'render', { onlyFile });
+    expect(result.totalFilesScanned).toBe(1);
+    expect(result.matchingSymbols.map(symbol => symbol.filePath)).toEqual(['a.js']);
+    expect(await resolveSearchTarget(dir, '.')).toEqual({ rootDir: dir });
+    await expect(resolveSearchTarget(join(dir, 'gone'), 'src/gone')).rejects.toThrow('No such file or directory: src/gone');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 120000);
 
 test('ranks file-name hits above directory-only hits before capping', async () => {

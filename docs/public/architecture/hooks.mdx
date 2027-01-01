@@ -33,7 +33,7 @@ graph TB
         HOOKS --> HOOK_HANDLERS
     end
 
-    HOOK_HANDLERS -->|"HTTP<br/>(fire-and-forget<br/>2s timeout)"| HTTP[Worker HTTP API<br/>Configured port]
+    HOOK_HANDLERS -->|"HTTP<br/>(short timeout)"| HTTP[Worker HTTP API<br/>Configured port]
 
     subgraph WORKER["Worker Process (separate Node.js)"]
         direction TB
@@ -85,10 +85,10 @@ graph LR
     subgraph WORKER_API["Worker HTTP Endpoints"]
         direction TB
         L[GET /api/context/inject]
-        M[POST /sessions/init]
-        N[POST /sessions/observations]
-        O[POST /sessions/summarize]
-        P[POST /sessions/complete]
+        M[POST /api/sessions/init]
+        N[POST /api/sessions/observations]
+        O[POST /api/sessions/summarize]
+        P[POST /api/sessions/session-end]
     end
 
     A --> G
@@ -114,38 +114,38 @@ graph LR
 ```typescript
 const workerPort = process.env.CLAUDE_MEM_WORKER_PORT ?? "<worker-port>"
 const workerBaseUrl = `http://127.0.0.1:${workerPort}`
+const contentSessionId = generateSessionId()
+const project = vscode.workspace.name || 'default'
+
+function postToWorker(path: string, body: object) {
+  return fetch(`${workerBaseUrl}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contentSessionId, platformSource: 'vscode', ...body })
+  })
+}
 
 // VS Code Extension - SessionStart Hook
 export async function activate(context: vscode.ExtensionContext) {
-  const sessionId = generateSessionId()
-  const project = workspace.name || 'default'
-
   // Fetch context from worker
-  const response = await fetch(`${workerBaseUrl}/api/context/inject?project=${project}`)
-  const context = await response.text()
+  const response = await fetch(`${workerBaseUrl}/api/context/inject?project=${encodeURIComponent(project)}`)
+  const priorContext = await response.text()
 
   // Inject into chat or UI panel
-  injectContextToChat(context)
+  injectContextToChat(priorContext)
 }
 
 // VS Code Extension - UserPromptSubmit Hook
 const command = vscode.commands.registerCommand('extension.command', async (prompt) => {
-  await fetch(`${workerBaseUrl}/sessions/init`, {
-    method: 'POST',
-    body: JSON.stringify({ sessionId, project, userPrompt: prompt })
-  })
+  await postToWorker('/api/sessions/init', { project, prompt })
 })
 
 // VS Code Extension - PostToolUse Hook (middleware pattern)
-workspace.onDidSaveTextDocument(async (document) => {
-  await fetch(`${workerBaseUrl}/api/sessions/observations`, {
-    method: 'POST',
-    body: JSON.stringify({
-      claudeSessionId: sessionId,
-      tool_name: 'FileSave',
-      tool_input: { path: document.uri.path },
-      tool_response: 'File saved successfully'
-    })
+vscode.workspace.onDidSaveTextDocument(async (document) => {
+  await postToWorker('/api/sessions/observations', {
+    tool_name: 'FileSave',
+    tool_input: { path: document.uri.path },
+    tool_response: 'File saved successfully'
   })
 })
 ```
@@ -160,14 +160,14 @@ graph TB
     B -->|"Skip"| X["Discard"]
     B -->|"Keep"| C["Strip Privacy Tags<br/>&lt;private&gt;...&lt;/private&gt;"]
     C --> D["HTTP POST to Worker<br/>Configured port"]
-    D --> E["2s timeout<br/>fire-and-forget"]
+    D --> E["250ms timeout<br/>(1s on Windows)"]
     E --> F["Extension continues<br/>(non-blocking)"]
 
     D -.Async Path.-> G["Worker: Queue Observation"]
     G --> H["SDK Agent picks up<br/>(event-driven)"]
     H --> I["Call Claude API<br/>(compress observation)"]
     I --> J["Parse XML response"]
-    J --> K["Save to SQLite<br/>(sdk_sessions table)"]
+    J --> K["Save to SQLite<br/>(observations table)"]
     K --> L["Index saved records<br/>(local embeddings)"]
 
     style F fill:#90EE90,stroke:#2d6b2d,stroke-width:3px
@@ -175,7 +175,7 @@ graph TB
     style E fill:#ffeb3b,stroke:#c6a700,stroke-width:2px
 ```
 
-**Critical Pattern:** The extension's HTTP call has a 2-second timeout and doesn't wait for AI processing. The worker handles compression asynchronously using an event-driven queue.
+**Critical Pattern:** The hook's HTTP call has a short timeout (250 ms, 1 s on Windows) and doesn't wait for AI processing. The worker handles compression asynchronously using an event-driven queue.
 
 ## The 5 Lifecycle Stages
 
@@ -350,38 +350,32 @@ do not restart that timer. Queue and SQLite execution time are additional.
 sequenceDiagram
     participant User
     participant IDE as IDE/Extension
-    participant NewHook as new-hook.js
-    participant DB as Direct SQLite Access
+    participant NewHook as session-init hook
     participant Worker as Worker Service
+    participant DB as SQLite Database
 
     User->>IDE: Submits prompt: "Add login feature"
     IDE->>NewHook: Trigger UserPromptSubmit<br/>{ session_id, cwd, prompt }
 
-    NewHook->>NewHook: Extract project = basename(cwd)
-    NewHook->>NewHook: Strip privacy tags<br/>&lt;private&gt;...&lt;/private&gt;
+    NewHook->>NewHook: Resolve project from cwd
+    NewHook->>Worker: POST /api/sessions/init<br/>{ contentSessionId, project, prompt, platformSource, cwd }
+    Worker->>DB: Find or create the sdk_sessions row<br/>for (platform_source, content_session_id)
+    DB-->>Worker: sessionDbId (new or existing)
 
     alt Prompt fully private (empty after stripping)
-        NewHook-->>IDE: Skip (don't save)
+        Worker-->>NewHook: { sessionDbId, promptNumber, skipped: true, reason: "private" }
     else Prompt has content
-        NewHook->>DB: INSERT OR IGNORE INTO sdk_sessions<br/>(claude_session_id, project, first_user_prompt)
-        DB-->>NewHook: sessionDbId (new or existing)
-
-        NewHook->>DB: UPDATE sdk_sessions<br/>SET prompt_counter = prompt_counter + 1<br/>WHERE id = sessionDbId
-        DB-->>NewHook: promptNumber (e.g., 1 for first, 2 for continuation)
-
-        NewHook->>DB: INSERT INTO user_prompts<br/>(session_id, prompt_number, prompt)
-
-        NewHook->>Worker: POST /sessions/{sessionDbId}/init<br/>{ project, userPrompt, promptNumber }<br/>(fire-and-forget, 2s timeout)
-        Worker-->>NewHook: 200 OK (or timeout)
-
-        NewHook-->>IDE: { continue: true, suppressOutput: true }
-        IDE-->>User: Prompt accepted
+        Worker->>DB: INSERT INTO user_prompts<br/>(session_db_id, prompt_number, prompt_text)
+        Worker-->>NewHook: { sessionDbId, promptNumber, skipped: false, status: "initialized" }
     end
 
-    Note over NewHook,DB: Idempotent: Same session_id → same sessionDbId
+    NewHook-->>IDE: { continue: true, suppressOutput: true }
+    IDE-->>User: Prompt accepted
+
+    Note over Worker,DB: Idempotent: same session_id and host → same sessionDbId
 ```
 
-**Key Pattern:** The `INSERT OR IGNORE` ensures the same `session_id` always maps to the same `sessionDbId`, enabling conversation continuations.
+**Key Pattern:** The worker looks the session up by host (`platformSource`) and `contentSessionId` before it creates one, so the same `session_id` always maps to the same `sessionDbId`, enabling conversation continuations.
 
 **Input** (via stdin):
 ```json
@@ -395,32 +389,27 @@ sequenceDiagram
 **Processing Steps**:
 
 ```typescript
-// 1. Extract project name from working directory
-project = path.basename(cwd)
+// 1. Resolve the project from the working directory
+project = getProjectContext(cwd).primary
 
-// 2. Create or get database session (IDEMPOTENT)
-sessionDbId = db.createSDKSession(session_id, project, prompt)
-// INSERT OR IGNORE: Creates new row if first prompt, returns existing if continuation
-
-// 3. Increment prompt counter
-promptNumber = db.incrementPromptCounter(sessionDbId)
-// Returns 1 for first prompt, 2 for continuation, etc.
-
-// 4. Strip privacy tags
-cleanedPrompt = stripMemoryTags(prompt)
-// Removes <private>...</private> and <claude-mem-context>...</claude-mem-context>
-
-// 5. Skip if fully private
-if (!cleanedPrompt || cleanedPrompt.trim() === '') {
-  return  // Don't save, don't call worker
+// 2. Send the prompt to the worker and wait for the reply
+POST http://127.0.0.1:<worker-port>/api/sessions/init
+Body: {
+  contentSessionId: session_id,
+  project,
+  prompt,
+  platformSource,  // the host, e.g. 'claude'
+  cwd
 }
 
-// 6. Save user prompt to database
-db.saveUserPrompt(session_id, promptNumber, cleanedPrompt)
+// 3. In the worker
+sessionDbId = store.createSDKSession(contentSessionId, project, prompt, ...)
+// Returns the existing row for a continuation, creates one for a first prompt
 
-// 7. Initialize session via worker HTTP
-POST http://127.0.0.1:<worker-port>/sessions/{sessionDbId}/init
-Body: { project, userPrompt, promptNumber }
+cleanedPrompt = stripMemoryTags(prompt)
+// Fully private: no text is saved, and the reply is { skipped: true, reason: 'private' }
+// Same text again within 10 seconds: not saved twice, reason: 'duplicate'
+// Otherwise: saved to user_prompts with the next prompt number
 ```
 
 **Output**:
@@ -431,7 +420,7 @@ Body: { project, userPrompt, promptNumber }
 **Implementation**: `src/cli/handlers/session-init.ts`
 
 <Note>
-The same `session_id` flows through ALL hooks in a conversation. The `createSDKSession` call is idempotent - it returns the existing session for continuation prompts.
+The same `session_id` flows through ALL hooks in a conversation; the worker calls it `contentSessionId`. The `createSDKSession` call is idempotent - it returns the existing session for continuation prompts.
 </Note>
 
 ---
@@ -448,7 +437,7 @@ The same `session_id` flows through ALL hooks in a conversation. The `createSDKS
 sequenceDiagram
     participant Claude as Claude AI
     participant IDE as IDE/Extension
-    participant SaveHook as save-hook.js
+    participant SaveHook as observation hook
     participant Worker as Worker Service
     participant Agent as SDK Agent
     participant DB as SQLite
@@ -463,20 +452,18 @@ sequenceDiagram
     else Tool allowed
         SaveHook->>SaveHook: Strip privacy tags from input/response
 
-        SaveHook->>SaveHook: Ensure worker running<br/>(health check)
-
-        SaveHook->>Worker: POST /api/sessions/observations<br/>{ claudeSessionId, tool_name, tool_input, tool_response, cwd }<br/>(fire-and-forget, 2s timeout)
+        SaveHook->>Worker: POST /api/sessions/observations<br/>{ contentSessionId, tool_name, tool_input, tool_response, cwd }<br/>(one attempt, 250ms timeout, 1s on Windows)
 
         SaveHook-->>IDE: { continue: true, suppressOutput: true }
         IDE-->>Claude: Tool execution complete
 
         Note over Worker,DB: Async path (doesn't block IDE)
 
-        Worker->>Worker: createSDKSession(claudeSessionId)<br/>→ returns sessionDbId
+        Worker->>Worker: createSDKSession(contentSessionId)<br/>→ returns sessionDbId
         Worker->>Worker: Check if prompt was private<br/>(skip if fully private)
         Worker->>Agent: Queue observation for processing
         Agent->>Agent: Call Claude SDK to compress<br/>observation into structured format
-        Agent->>DB: Save compressed observation<br/>to sdk_sessions table
+        Agent->>DB: Save compressed observation<br/>to observations table
         Agent->>DB: Index the saved record
     end
 
@@ -510,24 +497,22 @@ const SKIP_TOOLS = {
 
 if (SKIP_TOOLS[tool_name]) return
 
-// 2. Ensure worker is running
-await ensureWorkerRunning()
-
-// 3. Send to worker (fire-and-forget HTTP)
+// 2. Send to worker (one attempt, no retry)
 POST http://127.0.0.1:<worker-port>/api/sessions/observations
 Body: {
-  claudeSessionId: session_id,
+  contentSessionId: session_id,
+  platformSource,
   tool_name,
   tool_input,
   tool_response,
   cwd
 }
-Timeout: 2000ms
+Timeout: CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS (250ms, 1000ms on Windows)
 ```
 
 **Worker Processing**:
 
-1. Looks up or creates session: `createSDKSession(claudeSessionId, '', '')`
+1. Looks up or creates session: `createSDKSession(contentSessionId, project, '')`
 2. Gets prompt counter
 3. Checks privacy (skips if user prompt was entirely private)
 4. Strips memory tags from `tool_input` and `tool_response`
@@ -558,30 +543,28 @@ The SQLite worker treats `session-memory` as a directory name when filtering out
 sequenceDiagram
     participant User
     participant IDE as IDE/Extension
-    participant SummaryHook as summary-hook.js
+    participant SummaryHook as summarize hook
     participant Worker as Worker Service
     participant Agent as SDK Agent
     participant DB as SQLite Database
 
     User->>IDE: Stops asking questions<br/>(pause, idle, or explicit stop)
-    IDE->>SummaryHook: Stop hook triggered<br/>{ session_id, cwd, transcript_path }
+    IDE->>SummaryHook: Stop hook triggered<br/>{ session_id, cwd, transcript_path, last_assistant_message }
 
-    SummaryHook->>SummaryHook: Read transcript JSONL file
-    SummaryHook->>SummaryHook: Extract last user message<br/>(type: "user")
-    SummaryHook->>SummaryHook: Extract last assistant message<br/>(type: "assistant", filter &lt;system-reminder&gt;)
+    SummaryHook->>SummaryHook: Take last_assistant_message from the hook input,<br/>or the last assistant message in the transcript
 
-    SummaryHook->>Worker: POST /api/sessions/summarize<br/>{ claudeSessionId, last_user_message, last_assistant_message }<br/>(fire-and-forget, 2s timeout)
+    SummaryHook->>Worker: POST /api/sessions/summarize<br/>{ contentSessionId, last_assistant_message, enqueuedAtEpochMs }<br/>(one attempt, 250ms timeout, 1s on Windows)
 
     SummaryHook-->>IDE: { continue: true, suppressOutput: true }
     IDE-->>User: Session paused/stopped
 
     Note over Worker,DB: Async path
 
-    Worker->>Worker: Lookup sessionDbId from claudeSessionId
+    Worker->>Worker: Lookup sessionDbId from contentSessionId
     Worker->>Agent: Queue summarization request
     Agent->>Agent: Call Claude SDK with prompt:<br/>"Summarize: request, investigated, learned, completed, next_steps"
     Agent->>Agent: Parse XML response
-    Agent->>DB: INSERT INTO session_summaries<br/>{ session_id, request, investigated, learned, completed, next_steps }
+    Agent->>DB: INSERT INTO session_summaries<br/>{ memory_session_id, request, investigated, learned, completed, next_steps }
     Agent->>DB: Index the saved record for search by meaning
 
     Note over SummaryHook,DB: Total sync time: ~2ms<br/>AI summarization: 2-5s (async)
@@ -594,29 +577,27 @@ sequenceDiagram
 {
   "session_id": "claude-session-123",
   "cwd": "/path/to/project",
-  "transcript_path": "/path/to/transcript.jsonl"
+  "transcript_path": "/path/to/transcript.jsonl",
+  "last_assistant_message": "The login form now validates the email."
 }
 ```
 
 **Processing Steps**:
 
 ```typescript
-// 1. Extract last messages from transcript JSONL
-const lines = fs.readFileSync(transcript_path, 'utf-8').split('\n')
-// Find last user message (type: "user")
-// Find last assistant message (type: "assistant", filter <system-reminder> tags)
+// 1. Take last_assistant_message from the hook input. When it is empty,
+//    read the last assistant message from the transcript JSONL
+// No message in either place: no summary is requested
 
-// 2. Ensure worker is running
-await ensureWorkerRunning()
-
-// 3. Send summarization request (fire-and-forget HTTP)
+// 2. Send summarization request (one attempt, no retry)
 POST http://127.0.0.1:<worker-port>/api/sessions/summarize
 Body: {
-  claudeSessionId: session_id,
-  last_user_message: string,
-  last_assistant_message: string
+  contentSessionId: session_id,
+  platformSource,
+  last_assistant_message: string,
+  enqueuedAtEpochMs: Date.now()  // when the turn ended, so the summary is filed under it
 }
-Timeout: 2000ms
+Timeout: CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS (250ms, 1000ms on Windows)
 ```
 
 <Note>
@@ -649,7 +630,8 @@ The summary hook does not call `POST /api/processing`, and that route is not a s
 sequenceDiagram
     participant User
     participant IDE as IDE/Extension
-    participant CleanupHook as cleanup-hook.js
+    participant CleanupHook as session-end hook
+    participant Spool as Hook spool (disk)
     participant Worker as Worker Service
     participant DB as SQLite Database
     participant SSE as SSE Clients (Viewer UI)
@@ -657,15 +639,18 @@ sequenceDiagram
     User->>IDE: Closes session<br/>(exit, clear, logout)
     IDE->>CleanupHook: SessionEnd hook triggered<br/>{ session_id, cwd, transcript_path, reason }
 
-    CleanupHook->>Worker: POST /api/sessions/complete<br/>{ claudeSessionId, reason }<br/>(fire-and-forget, 2s timeout)
+    CleanupHook->>Spool: Write session_end entry<br/>{ contentSessionId, platformSource }
+    CleanupHook->>Worker: POST /api/spool/nudge<br/>(250ms timeout, result ignored)
 
     CleanupHook-->>IDE: { continue: true, suppressOutput: true }
     IDE-->>User: Session closed
 
     Note over Worker,SSE: Async path
 
-    Worker->>Worker: Lookup sessionDbId from claudeSessionId
-    Worker->>DB: UPDATE sdk_sessions<br/>SET status = 'completed', completed_at = NOW()<br/>WHERE claude_session_id = claudeSessionId
+    Worker->>Spool: Read the entry<br/>(removed once accepted)
+    Worker->>Worker: Lookup sessionDbId from contentSessionId
+    Worker->>Worker: Finish observations and summaries still queued
+    Worker->>DB: UPDATE sdk_sessions<br/>SET status = 'completed', completed_at = NOW()<br/>WHERE id = sessionDbId
     Worker->>SSE: Broadcast session completion event<br/>(for live viewer UI updates)
 
     SSE-->>SSE: Update UI to show session as completed
@@ -688,19 +673,31 @@ sequenceDiagram
 **Processing Steps**:
 
 ```typescript
-// Send session complete (fire-and-forget HTTP)
-POST http://127.0.0.1:<worker-port>/api/sessions/complete
+// 1. Write the request to the spool in the data directory. It survives
+//    a worker that is down or restarting
+spoolHookEvent('session_end', { contentSessionId: session_id, platformSource })
+
+// 2. Nudge the worker to read the spool now
+POST http://127.0.0.1:<worker-port>/api/spool/nudge
+```
+
+An integration without the spool sends the same request over HTTP:
+
+```typescript
+POST http://127.0.0.1:<worker-port>/api/sessions/session-end
 Body: {
-  claudeSessionId: session_id,
-  reason: string  // 'exit' | 'clear' | 'logout' | 'prompt_input_exit' | 'other'
+  contentSessionId: session_id,
+  platformSource
 }
-Timeout: 2000ms
+// Reply: { status: 'accepted' }, 'unknown_session' when the worker has no such session,
+// or 'skipped' when the user deleted it
 ```
 
 **Worker Processing**:
-1. Finds session by `claudeSessionId`
-2. Marks session as 'completed' in database
-3. Broadcasts session completion event to SSE clients
+1. Finds session by `contentSessionId` and `platformSource`
+2. Lets observations and summaries that are still queued finish
+3. Marks session as 'completed' in database
+4. Broadcasts session completion event to SSE clients
 
 **Output**:
 ```json
@@ -770,63 +767,67 @@ erDiagram
     SDK_SESSIONS ||--o{ SESSION_SUMMARIES : "has many"
 
     SDK_SESSIONS {
-        integer id PK "Auto-increment primary key"
-        text claude_session_id UK "From IDE (e.g., 'claude-session-123')"
-        text project "Project name from cwd basename"
-        text first_user_prompt "Initial prompt that started session"
-        integer prompt_counter "Increments with each UserPromptSubmit"
-        text status "initialized | active | completed"
-        datetime created_at
-        datetime completed_at
+        integer id PK "sessionDbId"
+        text content_session_id UK "From IDE (e.g., 'claude-session-123'), unique per platform_source"
+        text platform_source UK "Host, 'claude' by default"
+        text memory_session_id UK "Links observations and summaries, set by the first observer run"
+        text project "Project name resolved from cwd"
+        text user_prompt "Initial prompt that started session"
+        text status "active | completed | failed"
+        text started_at
+        text completed_at
     }
 
     USER_PROMPTS {
         integer id PK
-        integer session_id FK "References SDK_SESSIONS.id"
-        integer prompt_number "1, 2, 3, ... matches prompt_counter"
-        text prompt "User's actual prompt (tags stripped)"
-        datetime created_at
+        integer session_db_id FK "References SDK_SESSIONS.id"
+        text content_session_id "Same value as in SDK_SESSIONS"
+        integer prompt_number "1, 2, 3, ..."
+        text prompt_text "User's actual prompt (tags stripped)"
+        text created_at
     }
 
     OBSERVATIONS {
         integer id PK
-        integer session_id FK "References SDK_SESSIONS.id"
+        text memory_session_id FK "References SDK_SESSIONS.memory_session_id"
         integer prompt_number "Which prompt this observation belongs to"
-        text tool_name "Read, Bash, Grep, Write, etc."
-        text tool_input_json "Stripped of privacy tags"
-        text tool_response_text "Stripped of privacy tags"
-        text compressed_observation "AI-generated structured observation"
-        datetime created_at
+        text type "bugfix, feature, discovery, etc."
+        text title "AI-generated"
+        text narrative "AI-generated"
+        text facts "AI-generated, JSON array"
+        text files_read "JSON array"
+        text files_modified "JSON array"
+        text created_at
     }
 
     SESSION_SUMMARIES {
         integer id PK
-        integer session_id FK "References SDK_SESSIONS.id"
+        text memory_session_id FK "References SDK_SESSIONS.memory_session_id"
         text request "What user requested"
         text investigated "What was explored"
         text learned "What was discovered"
         text completed "What was accomplished"
         text next_steps "What remains to be done"
-        datetime created_at
+        text created_at
     }
 ```
+
+The diagram shows the main columns, not all of them.
 
 **Idempotency Pattern:**
 
 ```sql
--- This ensures same session_id always maps to same sessionDbId
-INSERT OR IGNORE INTO sdk_sessions (claude_session_id, project, first_user_prompt)
-VALUES (?, ?, ?)
-RETURNING id;
+-- One transaction in createSDKSession, so the same session always maps to the same sessionDbId
+SELECT id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ?;
 
--- If already exists, returns existing row
--- If new, creates and returns new row
+-- If a row exists, its id is returned
+-- If not, a new row is inserted and its id returned
 ```
 
 **Foreign Key Cascade:**
 
-All child tables (user_prompts, observations, session_summaries) use `session_id` foreign key referencing `SDK_SESSIONS.id`. This ensures:
-- All data for a session is queryable by sessionDbId
+`user_prompts.session_db_id` references `sdk_sessions.id`. `observations` and `session_summaries` reference `sdk_sessions.memory_session_id`. This ensures:
+- All data for a session is reachable from its `sdk_sessions` row
 - Session deletions cascade to child tables
 - Efficient joins for context injection
 
@@ -927,10 +928,10 @@ For developers implementing this pattern on other platforms:
 
 ### Hook Implementation
 - [ ] context-hook: `GET /api/context/inject` (with health check)
-- [ ] new-hook: createSDKSession, saveUserPrompt, `POST /sessions/{id}/init`
+- [ ] new-hook: `POST /api/sessions/init` with every prompt
 - [ ] save-hook: Skip low-value tools, `POST /api/sessions/observations`
-- [ ] summary-hook: Parse transcript, `POST /api/sessions/summarize`
-- [ ] cleanup-hook: `POST /api/sessions/complete`
+- [ ] summary-hook: Last assistant message, `POST /api/sessions/summarize`
+- [ ] cleanup-hook: `POST /api/sessions/session-end`
 
 ### Privacy & Tags
 - [ ] Implement `stripMemoryTags()`
@@ -947,7 +948,7 @@ For developers implementing this pattern on other platforms:
 ## Key Design Principles
 
 1. **Session ID is Source of Truth**: Never generate your own session IDs
-2. **Idempotent Database Operations**: Use `INSERT OR IGNORE` for session creation
+2. **Idempotent Database Operations**: One `sdk_sessions` row per host and session ID
 3. **Edge Processing for Privacy**: Strip tags at hook layer before data reaches worker
 4. **Fire-and-Forget for Non-Blocking**: HTTP timeouts prevent IDE blocking
 5. **Event-Driven, Not Polling**: Zero-latency queue notification to SDK agent
@@ -960,7 +961,7 @@ For developers implementing this pattern on other platforms:
 | Problem | Root Cause | Solution |
 |---------|-----------|----------|
 | Session ID mismatch | Different `session_id` used in different hooks | Always use ID from hook input |
-| Duplicate sessions | Creating new session instead of using existing | Use `INSERT OR IGNORE` with `session_id` as key |
+| Duplicate sessions | Creating new session instead of using existing | Send the same `contentSessionId` and `platformSource` on every call |
 | Blocking IDE | Waiting for full response | Use fire-and-forget with short timeouts |
 | Memory tags in DB | Stripping tags in wrong layer | Strip at hook layer, before HTTP send |
 | Worker not found | Health check too fast | Add retry loop with exponential backoff |

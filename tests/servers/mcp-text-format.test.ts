@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText } from '../../src/servers/mcp-text-format.js';
+import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, withMissingObservationIds, workerFailureText } from '../../src/servers/mcp-text-format.js';
 import { MEMORY_SAVE_REFUSAL_REASONS } from '../../src/shared/memory-save-refusal.js';
 
 describe('complete work-state read guidance', () => {
@@ -82,7 +82,8 @@ describe('purpose-specific model responses', () => {
       expect(text).toContain('#S7 — Session seven');
       expect(text).toContain('#P7 — Prompt seven');
       expect(text).toContain('S-prefixed session ID');
-      expect(text).toContain('For P-prefixed prompts, use timeline(query=...)');
+      expect(text).toContain('P-prefixed prompt ID');
+      expect(text).not.toContain('timeline(query=...)');
       expect(text).toContain('selected numeric observation IDs only; never pass S/P IDs');
       expect(text).not.toContain('PRIVATE_');
     }
@@ -90,6 +91,15 @@ describe('purpose-specific model responses', () => {
     expect(typed.content[0].text).toContain('#S7 — Already typed');
     expect(typed.content[0].text).not.toContain('#SS7');
   });
+  it('shortens prompt timelines at a line boundary so a partial ID cannot point to another record', () => {
+    const header = '# Timeline around anchor: P2\n**Window:** 0 records before -> 0 records after\n';
+    const row = '**💬 User Prompt #P952** (turn 1, Nov 1 at 9:00 AM)';
+    const content = [{ type: 'text', text: header + (row + '\n').repeat(800) }];
+    const text = formatWorkerMcpResponse('context', { content }).content[0].text;
+    expect(text).toContain(row + '\n[Response shortened');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(32 * 1024);
+  });
+
   it('names the agent that made each record, and adds no tag without provenance', () => {
     const index = formatMcpPayload('search', { observations: [
       { id: 8, title: 'Auth redirect decision', project: 'p', platformSource: 'cursor' },
@@ -254,6 +264,18 @@ describe('purpose-specific model responses', () => {
     const whole = formatMcpPayload('search', { transcriptEvents: [{ ...event, excerpt: `${'x'.repeat(358)}😀` }] }).content[0].text;
     expect(whole).toEndWith(`\n  "${'x'.repeat(358)}😀"`);
   });
+  it('names the requested observations that did not come back', () => {
+    const payload = [{ id: 5, title: 'Kept', narrative: 'text' }];
+    const read = (body: Record<string, unknown>) => {
+      const result = withMissingObservationIds(formatWorkerMcpResponse('observations', payload), body, payload);
+      return result.content.map(part => part.text).join('\n');
+    };
+    expect(read({ ids: [5, '7', 9, 9] })).toStartWith('Not returned: #7, #9.');
+    expect(read({ ids: [5, '7'] })).toContain('Kept');
+    for (const body of [{ ids: ['5'] }, { ids: [5, 7], limit: 1 }, { ids: [5, 'observation:abc'] }]) {
+      expect(read(body)).not.toContain('Not returned');
+    }
+  });
   it('preserves operation receipts, actionable error advice, and valid bounded UTF-8', () => {
     expect(formatMcpPayload('event', { event: { id: 'e' }, generationJob: { id: 'j', status: 'queued', payload: 'PRIVATE_PAYLOAD' } }).content[0].text).toBe('Recorded event #e. Generation job j: queued.');
     expect(formatMcpPayload('job', { generationJob: { id: 'j', status: 'failed', payload: 'PRIVATE_PAYLOAD' } }).content[0].text).toBe('Generation job j: failed.');
@@ -264,6 +286,18 @@ describe('purpose-specific model responses', () => {
     expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(32 * 1024);
     expect(text).not.toContain('\ufffd');
     expect(text).toContain('Response shortened');
+  });
+  it('names the argument the worker refused, and why', () => {
+    const issues = [
+      { path: ['ids'], message: 'Array must contain at most 100 element(s)', code: 'too_big' },
+      { path: ['orderBy'], message: 'Invalid enum value', code: 'invalid_enum_value', secret: 'PRIVATE_METADATA' },
+    ];
+    expect(workerFailureText(`Worker API error (400): ${JSON.stringify({ error: 'ValidationError', issues })}`)).toBe(
+      'Worker request failed (HTTP 400).\nInvalid arguments:\nids: Array must contain at most 100 element(s)\norderBy: Invalid enum value');
+    const many = workerFailureText(`Worker API error (400): ${JSON.stringify({ error: 'ValidationError', issues: Array(80).fill({ path: ['x'], message: 'm'.repeat(900) }) })}`);
+    expect(many.split('\n')).toHaveLength(7);
+    expect(many.length).toBeLessThan(2_200);
+    expect(workerFailureText('Worker API error (400): {"error":"ValidationError"}')).toContain('ValidationError');
   });
   it('relays one bounded line of a plain-text refusal and never an arbitrary body', () => {
     const relayed = workerFailureText(`Worker API error (409): Not saved: Read its current state and retry. ${'x'.repeat(3_000)}`);

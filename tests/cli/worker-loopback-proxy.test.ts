@@ -105,6 +105,16 @@ describe('worker requests with HTTP_PROXY set', () => {
     expect(workerRequests).toEqual(['GET /api/health', 'POST /api/sessions/init']);
   }, 30_000);
 
+  it('reaches the worker from the OpenCode plugin', async () => {
+    const script = `
+      const { createCore } = await import('./src/integrations/opencode-plugin/core.ts');
+      await createCore({ directory: process.cwd() }).captureUserPrompt('loopback-proxy', 'keep this on my machine');
+    `;
+    await run(['-e', script], { HTTP_PROXY: `http://127.0.0.1:${proxy.port}` });
+    expect(proxyRequests).toEqual([]);
+    expect(workerRequests).toEqual(['POST /api/sessions/init']);
+  }, 30_000);
+
   for (const [label, extra] of [
     ['no NO_PROXY', {}],
     ['no_proxy=corp.example', { no_proxy: 'corp.example' }],

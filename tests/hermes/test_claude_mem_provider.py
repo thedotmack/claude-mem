@@ -81,6 +81,8 @@ class FakeClaudeMem:
                 if owner.delay:
                     time.sleep(owner.delay)
                 status, reply = 200, {}
+                if self.path == "/api/sessions/init" and body and "nativePromptId" in body:
+                    reply = {"nativePromptId": body["nativePromptId"], "nativePromptCurrent": True}
                 for prefix, answer in owner.replies.items():
                     if self.path.startswith(prefix):
                         status, reply = answer
@@ -134,11 +136,12 @@ class ProviderTest(unittest.TestCase):
         self.provider.on_turn_start(1, "Fix the failing login test")
         self.provider.record_tool_call("terminal", {"command": "npm test"}, {"exit": 1}, "sess-1", "call-7")
         self.provider.sync_turn("Fix the failing login test", "Fixed it", session_id="sess-1")
-        self.provider.on_session_end([{"role": "user", "content": "x"},
+        self.provider.on_session_end([{"role": "user", "content": "Fix the failing login test"},
                                       {"role": "assistant", "content": [{"type": "text", "text": "All green"}]}])
         self.drain()
         self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/observations", "/api/sessions/summarize"])
         init, observation, summary = (r["body"] for r in self.fake.requests)
+        self.assertTrue(init.pop("nativePromptId").endswith(":1"))
         timestamp = init.pop("telemetryPromptEpochMs")
         self.assertIsInstance(timestamp, int)
         self.assertGreater(timestamp, 0)
@@ -152,6 +155,42 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(observation["cwd"], self.cwd)
         self.assertEqual(summary["last_assistant_message"], "All green")
         self.assertEqual(summary["contentSessionId"], "sess-1")
+
+    def test_turn_receipts_do_not_collide_after_rewind_or_provider_restart(self):
+        for number in (1, 1, 2):
+            self.provider.on_turn_start(number, "Continue")
+        self.provider.on_session_switch("sess-1", rewound=True)
+        self.provider.on_turn_start(1, "Different branch")
+        self.provider.initialize("sess-1", cwd=self.cwd)
+        self.provider.on_turn_start(1, "Resumed after compaction")
+        self.drain()
+        receipts = [req["body"]["nativePromptId"] for req in self.fake.requests]
+        self.assertEqual(receipts[0], receipts[1])
+        self.assertEqual(len(set(receipts)), 4)
+
+    def test_an_explicit_hermes_turn_id_is_forwarded_unchanged(self):
+        self.provider.on_turn_start(1, "Continue", turn_id="hermes:turn-42")
+        self.drain()
+        self.assertEqual(self.fake.requests[0]["body"]["nativePromptId"], "hermes:turn-42")
+
+    def test_tools_need_the_worker_to_acknowledge_this_turn(self):
+        for number, reply in enumerate(({}, {"nativePromptId": "another-turn", "nativePromptCurrent": True}), 1):
+            with self.subTest(reply=reply):
+                start = len(self.fake.requests)
+                self.fake.replies["/api/sessions/init"] = (200, reply)
+                self.provider.on_turn_start(number, "Continue")
+                self.provider.record_tool_call("terminal", {}, "wrong turn", "sess-1", f"call-{number}")
+                self.drain()
+                self.assertEqual(self.fake.paths()[start:], ["/api/sessions/init"])
+
+    def test_unnumbered_prompts_keep_the_legacy_worker_protocol(self):
+        self.provider.sync_turn("Legacy Hermes", "Reply")
+        for number in (0, -1, None, True, "1"):
+            self.provider.on_turn_start(number, "Continue")
+        self.drain()
+        self.assertEqual(len(self.fake.requests), 6)
+        for req in self.fake.requests:
+            self.assertNotIn("nativePromptId", req["body"])
 
     def test_a_private_last_turn_sends_no_summary_after_a_public_turn(self):
         self.provider.on_turn_start(1, "Fix the failing login test")
@@ -168,6 +207,19 @@ class ProviderTest(unittest.TestCase):
         self.provider.record_tool_call("read_file", {"path": "a.log"}, "x" * 5000, "sess-1")
         self.drain()
         self.assertEqual(len(self.fake.requests[1]["body"]["tool_response"]), 1000)
+
+    def test_a_failed_tool_call_is_marked(self):
+        self.provider.on_turn_start(1, "fix the typo")
+        patch = {"mode": "replace", "path": "a.py", "old_string": "x", "new_string": "y"}
+        failure = json.dumps({"success": False, "error": "Could not find old_string " + "x" * 2000})
+        self.provider.record_tool_call("patch", patch, failure, "sess-1")
+        self.provider.record_tool_call("patch", patch, json.dumps({"success": True, "diff": "-x\n+y"}), "sess-1")
+        self.provider.record_tool_call("terminal", {"command": "ls"}, json.dumps({"output": "a", "exit_code": 0, "error": None}), "sess-1")
+        self.drain()
+        responses = [request["body"]["tool_response"] for request in self.fake.requests[1:]]
+        self.assertEqual(responses[0], {"is_error": True, "error": failure[:1000]})
+        self.assertEqual(responses[1], '{"success": true, "diff": "-x\\n+y"}')
+        self.assertIsInstance(responses[2], str)
 
     def test_queued_tool_capture_snapshots_mutable_native_payloads(self):
         self.provider.on_turn_start(1, "inspect the file")
@@ -337,6 +389,29 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.fake.paths(), ["/api/sessions/init"])
 
+    def test_compaction_in_the_middle_of_a_turn_keeps_its_privacy(self):
+        for server in (False, True):
+            for new_id in ("sess-1", "sess-2"):  # Hermes goes on under the same id or a new one
+                for prompt, sent in (("<private>rotate the key</private>", []), ("rotate the key", ["key rotated"])):
+                    with self.subTest(server=server, new_id=new_id, prompt=prompt):
+                        fake = FakeClaudeMem()
+                        self.addCleanup(fake.close)
+                        fake.replies["/v1/sessions/start"] = (200, {"session": {"id": "srv-1"}})
+                        client = client_module.ClaudeMemClient(
+                            client_module.Config("", fake.base, "key", "project") if server
+                            else client_module.Config(fake.base))
+                        provider = claude_mem.ClaudeMemMemoryProvider(client=client)
+                        self.addCleanup(provider.shutdown)
+                        provider.initialize("sess-1", cwd=self.cwd)
+                        provider.on_turn_start(1, "an earlier prompt")
+                        provider.on_turn_start(2, prompt)
+                        provider.on_session_end([{"role": "user", "content": prompt}])
+                        provider.on_session_switch(new_id, parent_session_id="sess-1", reason="compression")
+                        provider.record_tool_call("terminal", {}, "key rotated", new_id)
+                        self.assertTrue(client.flush(5.0))
+                        bodies = [r["body"].get("payload") or r["body"] for r in fake.requests]
+                        self.assertEqual([b["tool_response"] for b in bodies if "tool_response" in b], sent)
+
     def test_an_excluded_checkout_never_leaves_hermes(self):
         config = client_module.Config(self.fake.base, excluded_projects="other, " + os.path.basename(self.cwd))
         client = client_module.ClaudeMemClient(config)
@@ -363,6 +438,18 @@ class ProviderTest(unittest.TestCase):
             ("/work/private", "/work/**/private", True),
             ("/work/team/private", "/work/**/private", True),
             ("/work/notprivate", "/work/**/private", False),
+            # Slashes at the end count for nothing, except in `/` and `C:/`.
+            ("/work/secret", "/work/secret/", True),
+            (os.path.expanduser("~/clients/acme"), "~/clients/acme/", True),
+            (os.path.expanduser("~/clients/acme"), "~//clients//acme", True),
+            ("/work/secret", "secret/", True),
+            ("/work/secret", "/work/secret/**/", True),
+            ("c:\\work\\secret", "C:\\work\\secret\\", True),
+            ("/work/secret/", "/work/secret", True),
+            ("/", "/", True),
+            ("C:/", "C:\\", True),
+            ("/work/secret/app", "/work/secret/", False),
+            ("/work/secret", "/", False),
         ):
             with self.subTest(cwd=cwd, pattern=pattern):
                 self.assertEqual(client_module.is_project_excluded(cwd, pattern), excluded)
@@ -986,7 +1073,8 @@ class ServerModeTest(unittest.TestCase):
         provider.record_tool_call("terminal", {"command": "make deploy <private>TOKEN=xyz</private>"}, "done", "sess-s")
         provider.record_tool_call("todo", {}, "skipped by CLAUDE_MEM_SKIP_TOOLS", "sess-s")
         provider.on_memory_write("add", "memory", "Deploys need VPN")
-        provider.on_session_end([{"role": "assistant", "content": "Deployed"}])
+        provider.on_session_end([{"role": "user", "content": "deploy the app"},
+                                 {"role": "assistant", "content": "Deployed"}])
         self.assertTrue(client.flush(5.0))
         self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events", "/v1/events", "/v1/memories",
                                         "/v1/events", "/v1/sessions/srv-1/end"])
@@ -1016,6 +1104,47 @@ class ServerModeTest(unittest.TestCase):
         self.assertNotIn("hunter2", query)
         self.assertIn("deploy or application", query)
         provider.shutdown()
+
+    def test_hosted_skip_tools_also_match_the_common_tool_names(self):
+        tools = ["terminal", "read_file", "write_file", "patch", "custom_terminal"]
+        for skip, dropped in (("Bash", ["terminal"]), ("Read", ["read_file"]), ("write, EDIT", ["write_file", "patch"]),
+                              ("terminal", ["terminal"])):
+            with self.subTest(skip=skip):
+                fake = FakeClaudeMem()
+                self.addCleanup(fake.close)
+                client = client_module.ClaudeMemClient(
+                    client_module.Config("", fake.base, "key", "project", skip_tools=skip))
+                self.addCleanup(client.close)
+                for tool in tools:
+                    client.record_tool("session", REPO, tool, {}, "done")
+                self.assertTrue(client.flush(3.0))
+                self.assertEqual([r["body"]["payload"]["tool_name"] for r in fake.requests],
+                                 [tool for tool in tools if tool not in dropped])
+
+    def test_no_event_and_no_session_end_when_capture_is_off(self):
+        for off in ("false", False):
+            with self.subTest(saved=off):
+                fake = FakeClaudeMem()
+                self.addCleanup(fake.close)
+                fake.replies["/v1/sessions/start"] = (200, {"session": {"id": "srv-off"}})
+                directory = tempfile.mkdtemp(prefix="claude_mem-data-")
+                self.addCleanup(remove_tree, directory)
+                with open(os.path.join(directory, "settings.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"CLAUDE_MEM_RUNTIME": "server", "CLAUDE_MEM_SERVER_URL": fake.base,
+                               "CLAUDE_MEM_SERVER_API_KEY": "key-1", "CLAUDE_MEM_SERVER_PROJECT_ID": "proj-1",
+                               "CLAUDE_MEM_OBSERVER_ENABLED": off}, handle)
+                client = client_module.ClaudeMemClient(client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory}))
+                provider = claude_mem.ClaudeMemMemoryProvider(client=client)
+                self.addCleanup(provider.shutdown)
+                provider.initialize("sess-off", cwd="/work/app")
+                provider.on_turn_start(1, "deploy the app")
+                provider.record_tool_call("terminal", {"command": "make deploy"}, "done", "sess-off")
+                provider.on_memory_write("add", "memory", "Deploys need VPN")
+                provider.on_session_end([{"role": "user", "content": "deploy the app"},
+                                         {"role": "assistant", "content": "Deployed"}])
+                self.assertTrue(client.flush(5.0))
+                # A note the user saves is not capture.
+                self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/memories"])
 
     def test_failed_final_event_still_attempts_to_end_session(self):
         transport = mock.Mock()
@@ -1047,6 +1176,69 @@ class ServerModeTest(unittest.TestCase):
         self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events",
                                         "/v1/sessions/srv-2/end"])
         self.assertNotIn("hunter2", json.dumps([r["body"] for r in fake.requests]))
+
+
+class UnansweredPromptTest(unittest.TestCase):
+    """A session that ends while its newest prompt still waits for a reply."""
+
+    SECRET = "<private>what do I earn</private>"
+    BEFORE = [{"role": "user", "content": "Fix the parser"}, {"role": "assistant", "content": "Parser fixed"},
+              {"role": "user", "content": SECRET}, {"role": "assistant", "content": "You earn 5000"}]
+    NEWEST = {"role": "user", "content": "Rename the module"}
+
+    def replies_sent(self, server, end, private_user=SECRET, late_sync=False):
+        fake = FakeClaudeMem()
+        self.addCleanup(fake.close)
+        fake.replies["/v1/sessions/start"] = (200, {"session": {"id": "srv-1"}})
+        config = client_module.Config("", fake.base, "key", "project") if server else client_module.Config(fake.base)
+        client = client_module.ClaudeMemClient(config)
+        provider = claude_mem.ClaudeMemMemoryProvider(client=client)
+        self.addCleanup(provider.shutdown)
+        provider.initialize("sess-1", cwd="/work/app")
+        provider.on_turn_start(1, "Fix the parser")
+        provider.sync_turn("Fix the parser", "Parser fixed", session_id="sess-1")
+        provider.on_turn_start(2, self.SECRET)
+        if not late_sync:
+            provider.sync_turn(private_user, "You earn 5000", session_id="sess-1")
+        provider.on_turn_start(3, "Rename the module")
+        if late_sync:
+            provider.sync_turn(private_user, "You earn 5000", session_id="sess-1")
+        end(provider)
+        self.assertTrue(client.flush(5.0))
+        self.assertNotIn("5000", json.dumps([r["body"] for r in fake.requests]))
+        bodies = [r["body"].get("payload") or r["body"] for r in fake.requests]
+        return [body["last_assistant_message"] for body in bodies if "last_assistant_message" in body]
+
+    def test_the_last_public_reply_is_sent_and_never_a_private_one(self):
+        def compact(provider):
+            # Hermes compacts in place: the session ends and goes on under the same id.
+            provider.on_session_end([*self.BEFORE, self.NEWEST])
+            provider.on_session_switch("sess-1", parent_session_id="sess-1", reason="compression")
+
+        nudged = [*self.BEFORE[:3], {"role": "user", "content": "[System: keep going]"}, self.BEFORE[3]]
+        for server in (False, True):
+            for label, end in (
+                ("close", lambda p: p.on_session_end([*self.BEFORE, self.NEWEST])),
+                # The TUI hands over the list as it was before the turn began.
+                ("close with an older list", lambda p: p.on_session_end(self.BEFORE)),
+                ("close with an older list that has a nudge", lambda p: p.on_session_end(nudged)),
+                ("switch", lambda p: p.on_session_switch("sess-2")),
+                ("compact", compact),
+            ):
+                with self.subTest(server=server, end=label):
+                    self.assertEqual(self.replies_sent(server, end), ["Parser fixed"])
+
+    def test_a_private_reply_is_known_by_its_own_prompt(self):
+        def close(provider):
+            provider.on_session_end([])
+
+        # Hermes syncs on a background thread, and marks attachments in the prompt.
+        self.assertEqual(self.replies_sent(False, close, late_sync=True), ["Parser fixed"])
+        self.assertEqual(self.replies_sent(False, close, private_user="[1 image] " + self.SECRET), ["Parser fixed"])
+
+    def test_text_of_the_unfinished_turn_is_still_used(self):
+        messages = [*self.BEFORE, self.NEWEST, {"role": "assistant", "content": "Renaming it now"}]
+        self.assertEqual(self.replies_sent(False, lambda p: p.on_session_end(messages)), ["Renaming it now"])
 
 
 class ManifestTests(unittest.TestCase):

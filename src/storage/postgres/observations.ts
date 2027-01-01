@@ -8,6 +8,7 @@ import {
   deterministicKey,
   newId,
   queryOne,
+  stripNul,
   toEpoch,
   toJsonObject
 } from './utils.js';
@@ -179,6 +180,31 @@ export function usesWebsearchSyntax(query: string): boolean {
   return /"|(^|\s)-\S|(^|\s)or(\s|$)/i.test(query);
 }
 
+// A quoted phrase or an excluded term (captured), or else an unclosed quote or
+// a plain word. A dash before a quote excludes the phrase even with a space or
+// "(" between them, as websearch_to_tsquery reads it.
+const WEBSEARCH_TERM = /((?:-[\s(]*)?"[^"]*"|-\(*[^\s"():!&|-][^\s"():!&|]*)|"[^"]*$|[^\s"]+/g;
+
+/**
+ * The quoted phrases and exclusions of a keyword query, as a query of their
+ * own: what an observation found by meaning must satisfy too. Null when any
+ * observation may match, as when a side of "or" has neither.
+ */
+export function websearchFilter(query: string): string | null {
+  const sides: string[][] = [[]];
+  for (const [term, filter] of query.matchAll(WEBSEARCH_TERM)) {
+    if (/^or(?![\w-])/i.test(term)) {
+      sides.push([]);
+    } else if (filter && /[\p{L}\p{N}]/u.test(filter)) {
+      // The text-search parser cannot find a phrase inside an unsegmented run,
+      // so such a phrase only ranks.
+      if (filter.startsWith('"') && UNSEGMENTED_SCRIPT.test(filter)) continue;
+      sides[sides.length - 1]!.push(filter);
+    }
+  }
+  return sides.every(side => side.length > 0) ? sides.map(side => side.join(' ')).join(' or ') : null;
+}
+
 const SEARCH_WORD_BREAK = /[^\p{L}\p{N}\p{M}_]+/u;
 
 /** One term of a keyword query, classified the way the search predicate needs it. */
@@ -297,7 +323,7 @@ export class PostgresObservationRepository {
         input.kind ?? 'observation',
         redactJsonStrings(stripMemoryTagsFromJsonStrings(input.content)),
         input.generationKey ?? null,
-        JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata ?? {}))),
+        JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(stripNul(input.metadata ?? {})))),
         input.embedding == null ? null : JSON.stringify(input.embedding),
         input.createdByJobId ?? null
       ]
@@ -430,6 +456,8 @@ export class PostgresObservationRepository {
     folderProjects?: string[] | null;
     excludeSubagents?: boolean;
     queryEmbedding?: { vector: ArrayLike<number>; model: string } | null;
+    /** The query is a user's whole prompt: its quotes and dashes are prose, and filter nothing found by meaning. */
+    wholePrompt?: boolean;
     /** Select summaries (true) or observations (false); omit for both. */
     summary?: boolean;
     observationTypes?: string[] | null;
@@ -497,7 +525,15 @@ export class PostgresObservationRepository {
           observations.updated_at DESC`;
     if (substringSearch) params.push(...substringSearch.params);
     if (embedding) {
-      return this.searchHybrid(params, { bm25MatchesAnyTerm, keywordPredicate, keywordOrder });
+      const filter = query && !input.wholePrompt ? websearchFilter(query) : null;
+      let meaningPredicate: string | null = null;
+      if (filter) {
+        params.push(filter);
+        const tsquery = `websearch_to_tsquery('english', $${params.length})`;
+        // Only stop words make an empty tsquery, which would match no row.
+        meaningPredicate = `(numnode(${tsquery}) = 0 OR observations.content_search @@ ${tsquery})`;
+      }
+      return this.searchHybrid(params, { bm25MatchesAnyTerm, keywordPredicate, keywordOrder, meaningPredicate });
     }
     const result = await this.client.query<ObservationRow & { matches_query?: boolean }>(
       `
@@ -530,13 +566,16 @@ export class PostgresObservationRepository {
   // vector leg takes the project's nearest parts from the HNSW index and ranks
   // an observation by its nearest part. Only parts from the query's own model
   // are compared: while rows are re-embedded after a model change, the others
-  // are in another model's space, where distance means nothing.
+  // are in another model's space, where distance means nothing. A quoted phrase
+  // or an exclusion in the query filters the vector leg too (websearchFilter);
+  // its other words only rank there.
   private async searchHybrid(
     params: unknown[],
-    { bm25MatchesAnyTerm, keywordPredicate, keywordOrder }: {
+    { bm25MatchesAnyTerm, keywordPredicate, keywordOrder, meaningPredicate }: {
       bm25MatchesAnyTerm: boolean;
       keywordPredicate: string;
       keywordOrder: string;
+      meaningPredicate: string | null;
     }
   ): Promise<PostgresObservation[]> {
     const scopeSql = `${SEARCH_SCOPE_SQL} AND ${observationModeFilterSql('$13', '$14')}`;
@@ -578,12 +617,12 @@ export class PostgresObservationRepository {
         ORDER BY rank
         LIMIT $9
       )`;
-    // A folder, platform, subagent or summary filter applies before the
+    // A folder, platform, subagent, summary or query filter applies before the
     // nearest-parts cutoff, not after it: otherwise parts from rows the filter
     // drops can fill the cutoff and leave none of the rows it keeps.
     const [, , , , platformSource, folderProjects, excludeSubagents, summary] = params;
     const narrowed = platformSource !== null || folderProjects !== null || excludeSubagents === true || summary !== null
-      || params[12] !== null || params[13] !== null;
+      || params[12] !== null || params[13] !== null || meaningPredicate !== null;
     const sql = `
       WITH ${keyword},
       nearest AS (${narrowed
@@ -596,6 +635,7 @@ export class PostgresObservationRepository {
           AND server_sessions.project_id = observations.project_id
           AND server_sessions.team_id = observations.team_id
         WHERE e.project_id = $1 AND e.team_id = $2 AND e.model = $12 AND ${scopeSql}
+          ${meaningPredicate ? `AND ${meaningPredicate}` : ''}
         ORDER BY e.embedding <=> $10::vector`
         : `
         SELECT observation_id, embedding <=> $10::vector AS distance

@@ -11,6 +11,7 @@ import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusChange, type Request } f
 import { previewRules } from '../src/ui/my-work/src/live/rules-page.ts';
 import { compareRuleScopes, ruleInMyRulesFile, type OwnerRule, type RuleScope } from '../src/ui/my-work/src/data-rules.ts';
 import { RULE_SET_BY, renderRulesFile, SAVED_RULE_STATUSES, type SavedRule } from '../src/services/work-view/my-rules.mjs';
+import { thenAfterWhen } from '../src/services/work-view/rule-files.mjs';
 
 const components = new URL('../src/ui/my-work/src/components/', import.meta.url);
 const pages = new URL('../src/ui/my-work/src/pages/', import.meta.url);
@@ -155,18 +156,13 @@ test('My Work pages and components do not use string replacement for placeholder
 
 const rulesSource = ts.createSourceFile('my-rules.tsx', readFileSync(new URL('my-rules.tsx', pages), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const fileHelpers = new Set(['scopeHeading', 'strengthScore', 'byStrength', 'SET_BY_ORDER', 'rulesFileLines']);
-// lowerFirst is shared with Find work's rule rows (lib/rule-words.ts, design pass Phase 4); taken from there, as written.
-const ruleWordsSource = ts.createSourceFile('rule-words.ts', readFileSync(new URL('../src/ui/my-work/src/lib/rule-words.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-const sharedHelpers = ruleWordsSource.statements.filter(node =>
-  ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => declaration.name.getText(ruleWordsSource) === 'lowerFirst')
-).map(node => node.getText(ruleWordsSource).replace(/^export /, ''));
-const fileFormatter = [...sharedHelpers, ...rulesSource.statements.filter(node =>
+const fileFormatter = rulesSource.statements.filter(node =>
   (ts.isFunctionDeclaration(node) && fileHelpers.has(node.name?.text ?? '')) ||
   (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => fileHelpers.has(declaration.name.getText(rulesSource))))
-).map(node => node.getText(rulesSource))].join('\n');
-const rulesFileLines = new Function('compareRuleScopes', 'previewRules',
+).map(node => node.getText(rulesSource)).join('\n');
+const rulesFileLines = new Function('compareRuleScopes', 'previewRules', 'thenAfterWhen',
   ts.transpileModule(fileFormatter, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + '\nreturn rulesFileLines;'
-)(compareRuleScopes, previewRules) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
+)(compareRuleScopes, previewRules, thenAfterWhen) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
 
 test('rules preview matches renderRulesFile with whole-day recency, English headings and exact whitespace', () => {
   const now = Date.parse('2026-11-03T12:00:00Z');

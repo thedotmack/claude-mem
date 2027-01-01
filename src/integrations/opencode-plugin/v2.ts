@@ -49,7 +49,7 @@ import {
   normalizeSchema,
   renderKeyList,
 } from "./tool-call-guidance.js";
-import { createCore, workStateEnabled, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { createCore, workStateEnabled, type ClaudeMemCore, type CoreContext, type SemanticLookup } from "./core.js";
 import { parseValidationIssues, type ValidationIssue } from "../tool-call-issues.js";
 import { REAL_OPENCODE_V2_EVENT_TYPES } from "./contract.js";
 import {
@@ -91,6 +91,7 @@ export interface V2ToolExecuteBeforeEvent {
 
 export interface V2PromptEvent {
   sessionID: string;
+  messageID?: string;
   prompt: { text?: string };
 }
 
@@ -625,14 +626,23 @@ export async function setupV2(
   // prompt and all earlier turns byte-identical for KV-cache reuse.
   type TurnInjection = { semantic?: string; reminder?: string };
   const semanticTurnsBySession = new Map<string, Map<string, TurnInjection>>();
-  const pendingSemanticTurn = new Set<string>();
-  const markPendingSemanticTurn = (sessionID: string): void => {
-    if (pendingSemanticTurn.has(sessionID)) return;
-    if (pendingSemanticTurn.size >= MAX_TRACKED_SESSIONS) {
-      const oldest = pendingSemanticTurn.values().next().value;
-      if (oldest !== undefined) pendingSemanticTurn.delete(oldest);
+  // OpenCode admits queued prompts before they appear in context. Bound the
+  // outstanding lookups across all sessions, including prompts never delivered.
+  type PendingTurn = { sessionID: string; messageID?: string; lookup?: SemanticLookup };
+  const pendingTurns = new Map<string, PendingTurn>();
+  const markPendingSemanticTurn = ({ sessionID, messageID }: V2PromptEvent, lookup?: SemanticLookup): void => {
+    const key = JSON.stringify([sessionID, messageID]);
+    pendingTurns.delete(key);
+    if (pendingTurns.size >= MAX_TRACKED_SESSIONS) {
+      const oldest = pendingTurns.keys().next().value;
+      if (oldest !== undefined) pendingTurns.delete(oldest);
     }
-    pendingSemanticTurn.add(sessionID);
+    pendingTurns.set(key, { sessionID, messageID, lookup });
+  };
+  const clearPendingTurns = (sessionID: string): void => {
+    for (const [key, turn] of pendingTurns) {
+      if (turn.sessionID === sessionID) pendingTurns.delete(key);
+    }
   };
   const getOrCreateSemanticTurns = (sessionID: string): Map<string, TurnInjection> => {
     let turns = semanticTurnsBySession.get(sessionID);
@@ -641,7 +651,7 @@ export async function setupV2(
       const oldest = semanticTurnsBySession.keys().next().value;
       if (oldest !== undefined) {
         semanticTurnsBySession.delete(oldest);
-        pendingSemanticTurn.delete(oldest);
+        clearPendingTurns(oldest);
       }
     }
     turns = new Map<string, TurnInjection>();
@@ -669,7 +679,7 @@ export async function setupV2(
   };
   const clearSemanticTurns = (sessionID: string): void => {
     semanticTurnsBySession.delete(sessionID);
-    pendingSemanticTurn.delete(sessionID);
+    clearPendingTurns(sessionID);
   };
 
   // Bounded per-session cache of whether a session is a spawned child subagent
@@ -852,7 +862,7 @@ export async function setupV2(
         if (!promptText) {
           core.forgetSemanticContext(event.sessionID);
           if (!(skipContext && await resolveChildSession(event.sessionID))) {
-            markPendingSemanticTurn(event.sessionID);
+            markPendingSemanticTurn(event);
           }
           return;
         }
@@ -867,14 +877,13 @@ export async function setupV2(
         const isChild = rememberChildSession(event.sessionID, meta.isChild);
         if (!(isChild && skipObservations)) {
           trackSession(event.sessionID);
-          await core.captureUserPrompt(event.sessionID, promptText, meta.model, meta.provider);
+          await core.captureUserPrompt(event.sessionID, promptText, meta.model, meta.provider, event.messageID);
         }
         if (isChild && skipContext) {
           core.forgetSemanticContext(event.sessionID);
           return;
         }
-        core.primeSemanticContext(event.sessionID, promptText);
-        markPendingSemanticTurn(event.sessionID);
+        markPendingSemanticTurn(event, core.primeSemanticContext(event.sessionID, promptText));
       }),
     );
 
@@ -893,14 +902,19 @@ export async function setupV2(
         }
         const memory = (await core.memoryContext(event.sessionID))?.trim() ?? "";
         const messages = Array.isArray(event.messages) ? event.messages : undefined;
-        const lastUserIndex = messages ? findLastUserMessageIndex(messages) : -1;
-        if (messages && lastUserIndex >= 0) {
+        if (messages) {
           if (memory) event.system.push({ type: "text", text: formatContextBlock(memory) });
+          const lastUserIndex = findLastUserMessageIndex(messages);
+          if (lastUserIndex < 0) return;
           const lastUserKey = messageKey(messages[lastUserIndex], lastUserIndex);
-          if (pendingSemanticTurn.has(event.sessionID)) {
-            pendingSemanticTurn.delete(event.sessionID);
-            const semantic = (await core.semanticContext(event.sessionID))?.trim() ?? "";
-            bindSemanticTurn(event.sessionID, lastUserKey, semantic);
+          for (const [key, turn] of pendingTurns) {
+            if (turn.sessionID !== event.sessionID) continue;
+            // Older hosts without a prompt ID still use the last user message.
+            if (turn.messageID && !messages.some(m => m?.role === "user" && m.id === turn.messageID)) continue;
+            const semantic = turn.lookup ? (await core.semanticContext(event.sessionID, turn.lookup)).trim() : "";
+            if (pendingTurns.get(key) !== turn) continue; // compacted, deleted or replaced while awaiting recall
+            pendingTurns.delete(key);
+            bindSemanticTurn(event.sessionID, turn.messageID || lastUserKey, semantic);
           }
           const reminder = compactionSaveRequests.consume(event.sessionID);
           if (reminder && workStateEnabled()) {
@@ -926,7 +940,7 @@ export async function setupV2(
             }
           }
         } else {
-          pendingSemanticTurn.delete(event.sessionID);
+          clearPendingTurns(event.sessionID);
           const semantic = (await core.semanticContext(event.sessionID))?.trim() ?? "";
           const combined = [memory, semantic].filter(Boolean).join("\n\n");
           if (combined) event.system.push({ type: "text", text: formatContextBlock(combined) });

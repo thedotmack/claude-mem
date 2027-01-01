@@ -61,8 +61,10 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [open]);
   useEffect(() => {
+    // After a manual scroll, reopening or filtering can highlight a different row at the same index.
+    if (!open) return;
     listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [active]);
+  }, [active, open, query]);
 
   const close = (returnFocus: boolean) => {
     setOpen(false);

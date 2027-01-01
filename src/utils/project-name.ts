@@ -1,5 +1,5 @@
 import path from 'path';
-import { existsSync, realpathSync, statSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { isAbsoluteFilesystemPath } from '../shared/project-path.js';
@@ -108,25 +108,165 @@ function nearestGitEntry(dir: string): string | null {
 
 // The same directories are asked for again and again: the worker resolves a
 // project on every event (#8121), and one work-view read resolves one per
-// stored session (#8119). Remember git's answer for as long as the nearest
-// `.git` stays the same, so a `git init`, a new worktree or a removed checkout
-// is seen at once, even in a worker that runs for days. A miss (not a repo, git
-// unavailable) can also end without a new `.git`, so it is re-asked after the
-// same 30 s the timeout fallback waits.
+// stored session (#8119). A normal checkout can be answered from the nearest
+// `.git` entry without starting git at all (#8760): the containing folder is
+// the working-tree root git reports, and the nearest check is what makes a
+// `git init`, a new worktree or a removed checkout visible at once.
+//
+// A few configurations can move the working tree or change discovery, so those
+// still ask git: environment overrides, `core.worktree`/`core.bare` or a
+// `config.worktree`, a bare repository, and paths inside the `.git` directory
+// itself. Remember git's answer for those as long as the nearest `.git` stays
+// the same; a miss is re-asked after the same 30 s the timeout fallback waits.
 // 512: well above the ~60 folders the reports counted, and an entry is only a
 // few short strings. Going over it costs a repeated git call, never a wrong answer.
 const MAX_GIT_ROOT_CACHE_ENTRIES = 512;
 const gitRoots = new Map<string, { root: string | null; gitEntry: string | null; expiresAtMs: number }>();
 
+const GIT_REPO_LOOKUP_ENV = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+] as const;
+
+function gitEnvOverridesRepoLookup(): boolean {
+  return GIT_REPO_LOOKUP_ENV.some(name => (process.env[name] ?? '') !== '');
+}
+
+function looksLikeBareRepository(dir: string): boolean {
+  return existsSync(path.join(dir, 'HEAD'))
+    && existsSync(path.join(dir, 'objects'))
+    && existsSync(path.join(dir, 'refs'));
+}
+
+/** True when local config can change where the working tree lives or how git discovers it. */
+function gitConfigRequiresGit(text: string): boolean {
+  let section = '';
+  for (const rawLine of text.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    const sectionMatch = line.match(/^\[([^\]]*)\]/);
+    if (sectionMatch) {
+      section = sectionMatch[1].trim().toLowerCase();
+      if (section === 'include' || section.startsWith('includeif')) return true;
+      // Git also accepts a key on the section's own line: `[core] worktree = ../x`.
+      line = line.slice(sectionMatch[0].length).trim();
+    }
+    const eq = line.indexOf('=');
+    const key = (eq === -1 ? line : line.slice(0, eq)).trim().toLowerCase();
+    const value = eq === -1 ? '' : line.slice(eq + 1);
+    if (section === 'core' && key === 'worktree' && value.trim() !== '') return true;
+    // Only the spelling git itself writes is trusted; quotes or a comment go to git.
+    if (section === 'core' && key === 'bare' && value.trim().toLowerCase() !== 'false') return true;
+  }
+  return false;
+}
+
+function gitDirRequiresGit(gitDir: string, commonDir: string): boolean {
+  const configFile = path.join(commonDir, 'config');
+  if (existsSync(configFile)) {
+    try {
+      if (gitConfigRequiresGit(readFileSync(configFile, 'utf-8'))) return true;
+    } catch {
+      return true;
+    }
+  }
+  // Per-worktree config can override core.worktree/core.bare.
+  if (existsSync(path.join(gitDir, 'config.worktree'))) return true;
+  return false;
+}
+
+/**
+ * Resolve the working-tree root from the nearest `.git` entry without starting
+ * git, or `undefined` when git is still needed for an ambiguous layout.
+ */
+function rootFromNearestGitEntry(key: string, gitEntry: string): string | null | undefined {
+  // Inside `.git` git reports no work tree; that error is what callers expect.
+  if (isWithin(key, gitEntry)) return undefined;
+  let entryStat;
+  try {
+    entryStat = statSync(gitEntry);
+    // Git stops looking at a filesystem boundary, so a mount below a checkout is not part of it.
+    if (statSync(key).dev !== entryStat.dev) return undefined;
+  } catch {
+    return undefined;
+  }
+  const root = path.dirname(gitEntry);
+  let gitDir: string;
+  if (entryStat.isDirectory()) {
+    gitDir = gitEntry;
+  } else if (entryStat.isFile()) {
+    let content: string;
+    try {
+      content = readFileSync(gitEntry, 'utf-8').replace(/[\r\n]+$/, '');
+    } catch {
+      return undefined;
+    }
+    const match = content.match(/^gitdir:\s*(.+)$/s);
+    // A `.git` file pointing nowhere (pruned worktree, bad pointer) is not a repo.
+    if (!match) return undefined;
+    gitDir = path.resolve(root, match[1]);
+    let gitDirStat;
+    try {
+      gitDirStat = statSync(gitDir);
+    } catch {
+      return undefined;
+    }
+    if (!gitDirStat.isDirectory()) return undefined;
+  } else {
+    return undefined;
+  }
+  // An existing `.git` without HEAD is not a usable repository; let git judge it.
+  if (!existsSync(path.join(gitDir, 'HEAD'))) return undefined;
+  let commonDir = gitDir;
+  const commonFile = path.join(gitDir, 'commondir');
+  if (existsSync(commonFile)) {
+    try {
+      const relative = readFileSync(commonFile, 'utf-8').replace(/[\r\n]+$/, '');
+      if (!relative) return undefined;
+      commonDir = path.resolve(gitDir, relative);
+    } catch {
+      return undefined;
+    }
+  }
+  if (gitDirRequiresGit(gitDir, commonDir)) return undefined;
+  return root;
+}
+
 function findGitRepoRoot(dir: string, deadlineAt?: number): string | null {
   // Git resolves symlinks in its working directory, so key and walk the real path.
   const key = realpathOrSelf(path.resolve(dir));
+  let dirStat;
+  try {
+    dirStat = statSync(key);
+  } catch {
+    dirStat = null;
+  }
+  // git fails in a missing or non-directory cwd; do not climb from it.
+  if (!dirStat?.isDirectory()) return null;
+
+  const envOverrides = gitEnvOverridesRepoLookup();
   const gitEntry = nearestGitEntry(key);
+  if (!envOverrides) {
+    if (gitEntry !== null) {
+      const fastRoot = rootFromNearestGitEntry(key, gitEntry);
+      if (fastRoot !== undefined) return fastRoot;
+    } else if (!looksLikeBareRepository(key)) {
+      // No `.git` above and no bare-repository layout: git would fail too.
+      return null;
+    }
+  }
+
   const cached = gitRoots.get(key);
-  if (cached && cached.gitEntry === gitEntry && cached.expiresAtMs > Date.now()) return cached.root;
+  if (!envOverrides && cached && cached.gitEntry === gitEntry && cached.expiresAtMs > Date.now()) return cached.root;
   gitRoots.delete(key);
   const root = probeGitRepoRoot(dir, deadlineAt);
-  if (deadlineAt !== undefined) return root;
+  if (deadlineAt !== undefined || envOverrides) return root;
   if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) gitRoots.delete(gitRoots.keys().next().value!);
   gitRoots.set(key, { root, gitEntry, expiresAtMs: root === null ? Date.now() + GIT_TIMEOUT_FALLBACK_MS : Number.POSITIVE_INFINITY });
   return root;
@@ -342,12 +482,27 @@ function remoteProjectKeys(url: string): RemoteProjectKeys | null {
   const primary = slugFromPath(pathPart);
   if (!primary) return null;
 
+  // Older versions stored the key percent-encoded. Keep that key for reads only.
+  const decoded = decodeSlug(primary);
+  if (decoded !== primary) return { primary: decoded, legacy: primary };
+
   // Older versions split scp remotes at the first colon inside the IPv6 host.
   // Keep that key for reads only, using the same path rules as the primary.
   const host = scpFormMatch?.[1];
   if (!host?.includes(':')) return { primary };
   const legacy = slugFromPath(host.slice(host.indexOf(':') + 1) + ':' + pathPart);
   return { primary, legacy };
+}
+
+// Azure DevOps remotes percent-encode spaces and accents in project and repository names.
+function decodeSlug(slug: string): string {
+  // An encoded slash or control character is not a name: leave the slug as it is.
+  if (/%(?:2f|5c|[01][0-9a-f]|7f)/i.test(slug)) return slug;
+  try {
+    return decodeURIComponent(slug);
+  } catch {
+    return slug;
+  }
 }
 
 function slugFromPath(pathPart: string): string | null {

@@ -189,6 +189,23 @@ function unquote(value: string): string {
 }
 
 /**
+ * The text of a top-level key that starts on lines[at]: its own line, or the indented
+ * lines below it as a `>` or `|` block, or as a long value a formatter wrapped.
+ */
+function scalarText(value: string, lines: string[], at: number, close: number): string {
+  let end = at + 1;
+  while (end < close && /^\s/.test(lines[end] || ' ')) end++;
+  const below = lines.slice(at + 1, end).map(line => line.trimEnd());
+  const block = /^([|>])[-+\d]*(?:\s+#.*)?$/.exec(value);
+  // Lines are folded: one break becomes a space, a blank line a line break.
+  const fold = (parts: string[]): string => parts.join('\n').trim()
+    .replace(/\s*\n\s*/g, breaks => '\n'.repeat(breaks.split('\n').length - 2) || ' ');
+  if (block?.[1] !== '|') return block ? fold(below) : unquote(fold([value, ...below]));
+  const indent = Math.min(...below.filter(Boolean).map(line => line.search(/\S/)));
+  return below.map(line => line.slice(indent)).join('\n').trim();
+}
+
+/**
  * Split leading `--- ... ---` frontmatter from the body. Returns parsed (known)
  * keys and the remaining markdown body. Files without frontmatter return `{}`
  * and the original text as body, apart from a leading UTF-8 byte-order mark.
@@ -229,8 +246,8 @@ export function parseMemoryFrontmatter(raw: string): { frontmatter: MemoryFrontm
     if (indent === 0) {
       inMetadata = key === 'metadata';
       metadataIndent = undefined;
-      if (key === 'name') fm.name = unquote(value);
-      else if (key === 'description') fm.description = unquote(value);
+      if (key === 'name') fm.name = scalarText(value, lines, i, close);
+      else if (key === 'description') fm.description = scalarText(value, lines, i, close);
       else if (key === 'type') topLevelType = unquote(value);
       continue;
     }

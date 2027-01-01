@@ -178,9 +178,9 @@ function WorkspaceLink() {
 
 /**
  * The top of every page: sticky, so the places stay one press away while the page scrolls. Below 1024px the brand, the
- * places and the gaps take Codex's narrow sizes (its 850px step), and the bar's three parts sit 8px apart (Codex: 12px),
- * so all five places and Find work's mark fit from 768px up, also beside a classic 15px scrollbar (at 12px the bar ran
- * 4px past a 753px page, measured).
+ * places and the gaps take Codex's narrow sizes (its 850px step), and the bar's three parts sit 8px apart (Codex: 12px).
+ * Each column fits its name on one line when space allows and can shrink to its longest word. That leaves room for
+ * Memory and Workspace from 768px up, even beside a classic 15px scrollbar.
  */
 export function AppTopBar() {
   const { t } = useI18n()
@@ -190,9 +190,9 @@ export function AppTopBar() {
     <header data-slot="app-bar" className="sticky top-0 z-30 h-top-bar-phone border-b border-border bg-card md:h-top-bar">
       <div className="mx-auto flex h-full max-w-bar-content items-center gap-2 px-4.5 md:px-4 lg:gap-4 lg:px-6.5 xl:gap-7.5 xl:px-11.5">
         <BrandLink />
-        <nav aria-label={t('Pages')} className="hidden items-center gap-0.5 md:flex lg:gap-1">
+        <nav aria-label={t('Pages')} className="hidden grid-flow-col auto-cols-[minmax(min-content,max-content)] items-center gap-0.5 md:grid lg:gap-1">
           {MY_WORK_PLACES.map((place) => (
-            <PlaceLink key={place.id} place={place} current={place.id === active} className="h-11 rounded-lg px-2 text-place-narrow whitespace-nowrap lg:px-3 lg:text-place">
+            <PlaceLink key={place.id} place={place} current={place.id === active} className="h-11 rounded-lg px-2 text-center text-place-narrow leading-tight lg:px-3 lg:text-place">
               {t(place.label)}
             </PlaceLink>
           ))}

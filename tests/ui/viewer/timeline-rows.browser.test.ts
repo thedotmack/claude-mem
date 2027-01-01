@@ -285,6 +285,25 @@ const openRows = `[...document.querySelectorAll('.mem-record-row[aria-expanded="
   } finally { await close(opened); }
 }, 90_000);
 
+(chromeExecutablePath ? it : it.skip)('the project picker shows the first search result after scrolling the list', async () => {
+  let opened: Opened | undefined;
+  try {
+    opened = await openApp({}, 'claude-mem-project-search-');
+    const { page, refreshProjects } = opened;
+    refreshProjects(Array.from({ length: 40 }, (_, i) => `shop-${i}`));
+    const list = `document.querySelector('.project-picker-list')`;
+    await page.evaluate(`document.querySelector('.project-picker-trigger').click()`);
+    await until(page, `document.activeElement.matches('.project-picker input') && ${list}.scrollHeight > ${list}.clientHeight`, 'the project list');
+    // Scrolling by hand leaves the first option active. A search replaces it at the same index.
+    await page.evaluate(`${list}.scrollTop = ${list}.scrollHeight`);
+    expect(await page.evaluate(`${list}.scrollTop`)).toBeGreaterThan(0);
+    await page.send('Input.insertText', { text: 'shop' });
+    const first = `document.querySelector('.project-picker-option.active')`;
+    await until(page, `${first}?.dataset.value === 'shop-0'`, 'the first matching project');
+    expect(await page.evaluate(`${first}.getBoundingClientRect().top >= ${list}.getBoundingClientRect().top`)).toBe(true);
+  } finally { await close(opened); }
+}, 90_000);
+
 (chromeExecutablePath ? it : it.skip)('the project picker keeps the highlighted project when the list reorders and shrinks', async () => {
   let opened: Opened | undefined;
   try {

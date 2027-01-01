@@ -173,6 +173,15 @@ describe('PreToolUse edit guard', () => {
     expect(text2).not.toContain('unsanitized-raw-body');
   });
 
+  it('never cuts an emoji in half at the title and detail limits', async () => {
+    add(1);
+    db.run('UPDATE observations SET title = ?, subtitle = ? WHERE id = 1',
+      ['a'.repeat(159) + '🚀 launch', 'b'.repeat(179) + '🔒 lock']);
+    const text = (await run()).hookSpecificOutput?.additionalContext ?? '';
+    expect(text).toContain(`${'a'.repeat(159)} — ${'b'.repeat(179)}`);
+    // Half an emoji is not valid Unicode, and the model API refuses the request that carries it.
+    expect(text.isWellFormed()).toBe(true);
+  });
   it('deduplicates aliases and sessions independently from Read, and injects newer constraints', async () => {
     add(1);
     add(2, 'decision', '[]', 'b.ts');

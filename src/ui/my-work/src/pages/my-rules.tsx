@@ -33,7 +33,7 @@ import { PagedList } from '@/components/request-rows'
 import { useRulesTabHref } from '@/lib/place-link'
 import { useIsPhone } from '@/lib/swipe-to-decide'
 import { cn } from '@/lib/utils'
-import { lowerFirst, ruleLineWords, ruleScopeWords } from '@/lib/rule-words'
+import { ruleLineWords, ruleScopeWords } from '@/lib/rule-words'
 import { isWaitingForAgentReason } from '../../../../shared/work-view-refresh-reasons.ts'
 import { Req } from '@/spec/req'
 import { SAMPLE_DEVICES } from '@/data'
@@ -42,7 +42,7 @@ import { RULE_CHANGED_SINCE_EDIT } from '@/store/slices/rules-slice'
 import { compareRuleScopes, RULE_TIERS, ruleElementId, type OwnerRule, type RuleChange, type RuleQuote, type RuleRecord, type RuleRecordFact, type RuleScope, type RuleStatus, type RuleTier } from '@/data-rules'
 import { addedRuleFromSave, currentRuleDecisions, ruleUndoIsCurrent, ruleVersion, type RuleDecision } from '@/live/rule-actions'
 import { currentIn, inShownOrder, keepShownOrder, upNextAfter } from '@/live/rule-queue'
-import { filePatterns } from '../../../../services/work-view/rule-files.mjs'
+import { filePatterns, thenAfterWhen } from '../../../../services/work-view/rule-files.mjs'
 import { activeMergeGroups, canMergeRules, mergeVersion, previewRules, distinctQuoteCount, fileConditionError, MAX_RULES_PER_MERGE, mergedWording, rankSuggestions, similarMergeCandidates, toggleMergeSource, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TAB_WORDS, RULES_TABS, rulesInTab, rulesTabCounts, type RulesTab } from '@/live/rules-page'
 import { matchesWords } from '@/live/find-work'
 import { recordedTime } from '@/live/to-work-model'
@@ -95,7 +95,7 @@ const ruleLine = (rule: Pick<OwnerRule, 'when' | 'then'>) => {
   return paths?.length ? interpolate(t('For files matching {paths}, {then}'), { paths: paths.join(', '), then: rule.then.trim() }) : ruleLineWords(rule, t)
 }
 /** A rule named in a receipt or a spoken line: its "then", in quotes, without its full stop. */
-const ruleName = (rule: Pick<OwnerRule, 'then'>) => `“${lowerFirst(rule.then).replace(/\.$/, '')}”`
+const ruleName = (rule: Pick<OwnerRule, 'then'>) => `“${thenAfterWhen(rule.then).replace(/\.$/, '')}”`
 
 function ruleReceipt(source: string, values: UiMessage['values']) {
   const message = uiMessage(source, values)
@@ -876,7 +876,7 @@ function rulesFileLines(rules: OwnerRule[], scopes: RuleScope[]) {
     ...ordered.flatMap((scope) => {
       // The mapped model has only whole-day recency; sub-day ordering needs the original timestamps.
       const inScope = loaded.filter((rule) => rule.scopeId === scope.id).sort((a, b) => SET_BY_ORDER[a.setBy] - SET_BY_ORDER[b.setBy] || byStrength(a, b))
-      return inScope.length ? [{ text: '', ruleId: null }, { text: `## ${scopeHeading(scope)}`, ruleId: null }, { text: '', ruleId: null }, ...inScope.map((rule) => ({ text: rule.when ? `- When ${rule.when}: ${lowerFirst(rule.then)}` : `- ${rule.then}`, ruleId: rule.id }))] : []
+      return inScope.length ? [{ text: '', ruleId: null }, { text: `## ${scopeHeading(scope)}`, ruleId: null }, { text: '', ruleId: null }, ...inScope.map((rule) => ({ text: rule.when ? `- When ${rule.when}: ${thenAfterWhen(rule.then)}` : `- ${rule.then}`, ruleId: rule.id }))] : []
     }),
   ]
 }

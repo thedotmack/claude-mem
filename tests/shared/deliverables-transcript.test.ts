@@ -79,6 +79,9 @@ describe('extractTranscriptFileActivityFromJsonl', () => {
     expect(isPrivatePrompt('Write the report <private>for the acquisition</private>')).toBe(false);
     expect(isPrivatePrompt('explain how <private> works')).toBe(false);
     expect(isPrivatePrompt('')).toBe(false);
+    expect(isPrivatePrompt('<system-reminder>notice</system-reminder>')).toBe(false);
+    expect(isPrivatePrompt('<claude-mem-context>history</claude-mem-context>')).toBe(false);
+    expect(isPrivatePrompt('<system-reminder>notice</system-reminder><private>secret</private>')).toBe(true);
 
     const privateTurn = [
       user('Write the launch report'),
@@ -101,6 +104,24 @@ describe('extractTranscriptFileActivityFromJsonl', () => {
     expect(isPrivateWithOpenFile({ type: 'image' })).toBe(false);
     // A prompt that is private in part is not a private turn.
     expect(extractTranscriptFileActivityFromJsonl([user('Write it <private>quietly</private>'), assistant([{ type: 'text', text: 'ok' }])].join('\n')).privateTurn).toBe(false);
+  });
+
+  it('keeps the prompt that started the turn when Claude Code compacts the conversation during it', () => {
+    const turn = (prompt: string) => extractTranscriptFileActivityFromJsonl([
+      user('Write the launch report'),
+      assistant([toolUse('toolu_1', 'Write', { file_path: '/w/.scratch/old.html', content: 'x' })]),
+      user([toolResult('toolu_1')]),
+      user(prompt),
+      assistant([toolUse('toolu_2', 'Write', { file_path: '/w/.scratch/before.html', content: 'x' })]),
+      user([toolResult('toolu_2')]),
+      JSON.stringify({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto' } }),
+      JSON.stringify({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } }),
+      assistant([toolUse('toolu_3', 'Write', { file_path: '/w/.scratch/after.html', content: 'x' })]),
+      user([toolResult('toolu_3')]),
+    ].join('\n'));
+    expect(turn('Now a deck too').writes.map(write => write.path)).toEqual(['/w/.scratch/before.html', '/w/.scratch/after.html']);
+    expect(turn('Now a deck too').privateTurn).toBe(false);
+    expect(turn('<private>Write the severance letters</private>')).toMatchObject({ promptSeen: true, privateTurn: true });
   });
 
   it('reads further back when the tail starts after the turn\'s prompt, so the prompt decides privacy even for a long turn', () => {

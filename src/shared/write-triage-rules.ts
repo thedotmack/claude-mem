@@ -78,6 +78,16 @@ const FILE_WRITES = new Set([
   'remove-item', 'set-content', 'add-content', 'clear-content', 'move-item', 'copy-item',
   'new-item', 'rename-item', 'out-file',
 ]);
+// Commands that change a cluster, a cloud account or running containers.
+const DEPLOY_WRITES: Record<string, RegExp> = {
+  kubectl: /^(?:apply|create|delete|edit|patch|replace|scale|autoscale|set|expose|run|label|annotate|drain|cordon|uncordon|taint|cp|rollout (?:restart|undo|pause|resume))\b/,
+  helm: /^(?:install|upgrade|uninstall|rollback)\b/,
+  terraform: /^(?:apply|destroy|import|init|taint|untaint|state (?:mv|rm|push))\b/,
+  'docker-compose': /^(?:up|down|build|create|run|rm|start|stop|restart|pull|push)\b/,
+};
+DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
+const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file))$/;
+
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
 ]);
@@ -108,6 +118,35 @@ function mutatingGit(args: string[]): boolean {
   }
 }
 
+// curl's short options that take a value: the rest of the word, or the next one.
+const CURL_VALUE_FLAGS = 'AbcCdDeEFhHKmoPQrtTuUwxXyYz';
+
+function mutatingCurl(args: string[]): boolean {
+  const sends = (method = '') => method !== '' && !/^(?:GET|HEAD|OPTIONS)$/i.test(method);
+  for (let i = 0; i < args.length; i++) {
+    const long = /^--([\w-]+)(?:=(.*))?$/s.exec(args[i]);
+    if (long) {
+      if (/^(?:output|remote-name|remote-name-all|data|data-raw|data-binary|data-urlencode|json|form|form-string|upload-file)$/.test(long[1])) return true;
+      if (long[1] === 'request' && sends(long[2] ?? args[i + 1])) return true;
+      continue;
+    }
+    if (!/^-\w/.test(args[i])) continue;
+    // Options can be joined, with a value at the end: `-sXPOST`, `-sSLo file`, `-d@body`.
+    for (let j = 1; j < args[i].length; j++) {
+      const flag = args[i][j];
+      if (/[OdFT]/.test(flag)) return true;
+      if (!CURL_VALUE_FLAGS.includes(flag)) continue;
+      const attached = args[i].slice(j + 1);
+      if (flag === 'X' && sends(attached || args[i + 1])) return true;
+      // `-so /dev/null -w '%{http_code}'` only asks for the status.
+      if (flag === 'o' && (attached || args[i + 1]) !== '/dev/null') return true;
+      if (!attached) i++;
+      break;
+    }
+  }
+  return false;
+}
+
 function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, allowAssign = false): number {
   let i = start;
   while (i < words.length) {
@@ -118,6 +157,21 @@ function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, 
     i += valueFlags.test(w) ? 2 : 1;
   }
   return i;
+}
+
+function mutatingGh(args: string[]): boolean {
+  if (args[0] === 'api') {
+    return args.some((arg, j) => {
+      if (/^(?:-[fF]|--(?:field|raw-field|input)(?:=|$))/.test(arg)) return true;
+      const method = /^(?:-X|--method)$/.test(arg) ? args[j + 1] : /^(?:-X=?|--method=)(.+)$/.exec(arg)?.[1];
+      return !!method && !/^GET$/i.test(method);
+    });
+  }
+  // `-R owner/repo` can sit before or between the two command words.
+  const words = args.filter((arg, j) => !/^(?:-R.*|--repo(?:=.*)?)$/.test(arg) && !/^(?:-R|--repo)$/.test(args[j - 1] ?? ''));
+  if (/^(?:run|workflow)$/.test(words[0])) return /^(?:run|rerun|cancel|delete|enable|disable)$/.test(words[1]);
+  return /^(?:pr|issue|release|repo|label|gist|secret|variable)$/.test(words[0])
+    && /^(?:create|edit|merge|close|reopen|comment|delete|ready|checkout|review|upload|set|clone|fork|sync|rename)$/.test(words[1]);
 }
 
 function mutatingFind(args: string[], depth: number): boolean {
@@ -181,22 +235,21 @@ function mutatingSegment(words: string[], depth: number): boolean {
       /^--(?:extract|get|create|append|update|delete)$/.test(arg)
       || (j === 0 && /^[a-zA-Z]*[xcru][a-zA-Z]*$/.test(arg) && !arg.startsWith('-'))
       || /^-[a-zA-Z]*[xcru]/.test(arg));
-    case 'curl': return args.some((arg, j) =>
-      /^(-[oOdFT]|--(?:output|remote-name|data|data-raw|data-binary|form|upload-file)(?:=|$))/.test(arg)
-      || (/^(-X|--request)$/.test(arg) && !!args[j + 1] && !/^(?:GET|HEAD|OPTIONS)$/i.test(args[j + 1])));
+    case 'curl': return mutatingCurl(args);
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
-    case 'gh':
-      if (args[0] === 'api') {
-        return args.some((arg, j) => /^(-[fF]|--(?:field|raw-field|input)(?:=|$))/.test(arg)
-          || (/^(-X|--method)$/.test(arg) && !!args[j + 1] && !/^GET$/i.test(args[j + 1])));
-      }
-      return /^(pr|issue|release|repo)$/.test(args[0])
-        && /^(create|edit|merge|close|reopen|comment|delete|ready|checkout|review)$/.test(args[1]);
+    case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
+    case 'kubectl':
+    case 'helm':
+    case 'terraform':
+    case 'tofu':
+    case 'docker-compose':
+      return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
+        && DEPLOY_WRITES[exe].test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
     default: return false;
   }
 }

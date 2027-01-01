@@ -36,7 +36,7 @@ The 4 [generic patterns](#generic-patterns) are lower confidence and stay opt-in
 
 ## Credential readers
 
-Some commands print a credential with no key name next to it, so no pattern can see it: `gh auth token`, `security find-generic-password -w`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `aws configure get aws_secret_access_key`, `aws ecr get-login-password`, `aws codeartifact get-authorization-token`, `gcloud secrets versions access`, `az keyvault secret show`, `az … keys list` / `az … list-keys`, `az … show-connection-string`, `az acr credential show`, `op read`, `op item get --reveal`, `bw get password`, `doppler secrets get`, `secret-tool lookup`, `vault read` / `vault kv get`, `kubectl get secret` / `oc get secret`, `kubectl config view --raw`, `sops decrypt` / `sops -d`, `ansible-vault view`, `pass show` / `gopass show` / `lpass show`, `git credential fill`, `heroku config`. For a shell command that matches, the whole tool response is replaced by `<redacted type='credential_reader_output'/>` and the command text is kept. A shell command that only mentions one of these, such as a `grep` for `gh auth token`, loses its output too. Disable it with `credential_reader_output` in `CLAUDE_MEM_REDACT_DISABLED_BUILTINS`.
+Some commands print a credential with no key name next to it, so no pattern can see it: `gh auth token`, `security find-generic-password -w`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `aws configure get aws_secret_access_key`, `aws ecr get-login-password`, `aws codeartifact get-authorization-token`, `gcloud secrets versions access`, `az keyvault secret show`, `az … keys list` / `az … list-keys`, `az … show-connection-string`, `az acr credential show`, `op read`, `op item get --reveal`, `bw get password`, `doppler secrets get`, `secret-tool lookup`, `vault read` / `vault kv get`, `kubectl get secret` / `oc get secret`, `kubectl config view --raw`, `sops decrypt` / `sops -d`, `ansible-vault view`, `pass show` / `gopass show` / `lpass show`, `git credential fill`, `heroku config`, `infisical secrets` / `infisical export`, `railway variables`, `netlify env:get`, `firebase functions:secrets:access`, `chamber read` / `chamber export` / `chamber env`, `dotenvx get`, `pulumi … --show-secrets`, `keyring get`, `rbw get`. For a shell command that matches, the whole tool response is replaced by `<redacted type='credential_reader_output'/>` and the command text is kept. A shell command that only mentions one of these, such as a `grep` for `gh auth token`, loses its output too. Disable it with `credential_reader_output` in `CLAUDE_MEM_REDACT_DISABLED_BUILTINS`.
 
 ## Built-in patterns
 
@@ -44,10 +44,13 @@ Some commands print a credential with no key name next to it, so no pattern can 
 |---|---|
 | `aws_access_key` | `AKIA…` and temporary `ASIA…` key IDs (16 trailing alphanumerics) |
 | `aws_secret_key` | 40-char base64 anchored to `AWS_SECRET_ACCESS_KEY=…` in any letter case, as in `~/.aws/credentials`, JSON `"SecretAccessKey": "…"` (`aws sts` output), or the argument after the key name (`aws configure set aws_secret_access_key …`, `setx`) |
+| `aws_bedrock_key` | `ABSK…` long-term and `bedrock-api-key-…` short-term Amazon Bedrock API keys (`AWS_BEARER_TOKEN_BEDROCK`) |
 | `posthog_key` | `phx_…` PostHog personal API keys (43-48 trailing chars). Public `phc_…` project keys are kept |
 | `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `azure_connection_key` | The key in an Azure connection string: `AccountKey=…` (Storage, Cosmos DB) and `SharedAccessKey=…` (Service Bus, Event Hubs, IoT Hub) |
+| `azure_sas_signature` | The `sig=…` signature of an Azure shared access signature (SAS) URL, and of a Logic Apps or Power Automate trigger URL (Teams workflow webhooks). The rest of the URL is kept |
 | `readme_key` | `rdme_…` ReadMe API keys (70 lowercase alphanumerics) |
+| `azure_client_secret` | `…8Q~…` Microsoft Entra ID (Azure AD) client secrets (`AZURE_CLIENT_SECRET`, `az ad sp create-for-rbac`) |
 | `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…` (short and JWT form), `ghr_…`, `github_pat_…` |
 | `openai_key` | `sk-…` (≥20 chars) |
 | `resend_key` | `re_…` Resend API keys (8 chars + `_` + 24 chars) |
@@ -57,7 +60,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `telegram_bot_token` | `<bot id>:A…` Telegram bot tokens (35 characters after the colon), bare or inside an `api.telegram.org/bot<token>/…` URL |
 | `jwt` | `eyJ…[.]eyJ…[.]…` three-segment tokens |
 | `langsmith_key` | `lsv2_pt_…` LangSmith personal access tokens and `lsv2_sk_…` service keys (32 hex + `_` + 10 hex) |
-| `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks, also when the output was cut before the `END` line |
+| `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks (cosign keys, `ENCRYPTED SIGSTORE PRIVATE KEY`, too), also when the output was cut before the `END` line |
 | `stripe_key` | `sk_live_…`, `pk_live_…`, `rk_test_…`, `whsec_…` |
 | `shippo_token` | `shippo_live_…` and `shippo_test_…` Shippo API tokens (40 hex chars) |
 | `square_token` | `EAAA…` (60 trailing chars) and `sq0atp-…` Square access tokens, and `sq0csp-…` / `sq0csb-…` application secrets |
@@ -75,12 +78,15 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `planetscale_token` | `pscale_tkn_…`, `pscale_oauth_…` and `pscale_pw_…` PlanetScale service tokens, OAuth tokens and database passwords (≥32 trailing chars) |
 | `contentful_token` | `CFPAT-…` Contentful personal access tokens (43 trailing chars) |
 | `npm_token` | `npm_…` npm access tokens (36 trailing alphanumerics) |
+| `npmrc_auth_token` | The token on a registry line of an `.npmrc` (`//registry.example.com/:_authToken=…`), for tokens without the `npm_` prefix. `${NPM_TOKEN}` references are kept |
 | `docker_pat` | `dckr_pat_…` and `dckr_oat_…` Docker Hub personal and organization access tokens (≥27 trailing chars) |
+| `npmrc_password` | The base64 registry login in an `.npmrc`: `//registry.example.com/:_password=…` and `_auth=…` |
 | `onepassword_token` | `ops_eyJ…` 1Password service account tokens (≥250 chars after `ops_eyJ`) and `A3-…` account Secret Keys |
 | `linear_key` | `lin_api_…` Linear personal API keys (40 trailing alphanumerics) |
 | `notion_token` | `ntn_…` Notion integration tokens (46 trailing alphanumerics) and the older `secret_…` form (43) |
 | `buildkite_token` | `bkua_…` Buildkite API access tokens (40 trailing chars) |
 | `sendgrid_key` | `SG.…` SendGrid API keys (`SG.` + 22 + `.` + 43 chars) |
+| `docker_config_auth` | The `"auth": "…"` registry login in `~/.docker/config.json` and pull secrets (base64 of `user:password`) |
 | `brevo_key` | `xkeysib-…` and `xsmtpsib-…` Brevo (Sendinblue) API and SMTP keys (64 hex + `-` + 16 alphanumerics) |
 | `age_secret_key` | `AGE-SECRET-KEY-1…` age secret keys (58 trailing chars). Public `age1…` recipients are kept |
 | `digitalocean_token` | `dop_v1_…`, `doo_v1_…`, `dor_v1_…` DigitalOcean personal access, OAuth and refresh tokens (64 hex chars) |
@@ -88,10 +94,14 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `circleci_token` | `CCIPAT_…` CircleCI personal API tokens (22 chars + `_` + 40 hex) |
 | `pypi_token` | `pypi-AgE…` PyPI API tokens (≥50 trailing chars) |
 | `rubygems_key` | `rubygems_…` RubyGems API keys (48 hex chars) |
+| `crates_io_token` | `cio…` crates.io API tokens (32 trailing alphanumerics) |
+| `nuget_key` | `oy2…` NuGet API keys (43 trailing lowercase alphanumerics) |
 | `frameio_token` | `fio-u-…` Frame.io developer tokens (64 trailing chars) |
 | `databricks_token` | `dapi…` Databricks personal access tokens (32 hex chars, optional `-<digit>` suffix) |
+| `openshift_token` | `sha256~…` OpenShift access tokens (43 trailing chars), as in `oc login --token=…` |
 | `clojars_token` | `CLOJARS_…` Clojars deploy tokens (60 trailing alphanumerics) |
 | `vault_token` | `hvs.…` HashiCorp Vault service tokens (90-120 trailing chars) and `hvb.…` batch tokens (138-300 trailing chars) |
+| `private_key_base64` | A PEM private key encoded in base64, such as `client-key-data` in a kubeconfig or `tls.key` in a Kubernetes Secret. Certificates are kept |
 | `terraform_cloud_token` | `….atlasv1.…` HCP Terraform / Terraform Cloud API tokens (14 chars + `.atlasv1.` + 67 chars) |
 | `nvidia_nim_key` | `nvapi-…` NVIDIA NIM keys from build.nvidia.com (≥32 trailing chars) |
 | `runcrate_key` | `rc_live_…` Runcrate keys (≥24 trailing chars) |
@@ -103,6 +113,11 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `groq_key` | `gsk_…` Groq API keys (52 trailing alphanumerics) |
 | `xai_key` | `xai-…` xAI API keys (80 trailing chars) |
 | `perplexity_key` | `pplx-…` Perplexity API keys (48 trailing alphanumerics) |
+| `together_key` | `tgp_v1_…` Together AI API keys (43 trailing chars) |
+| `jina_key` | `jina_…` Jina AI API keys (60 trailing alphanumerics) |
+| `cursor_key` | `key_…` Cursor API keys (64 hex chars) |
+| `voyage_key` | `pa-…` Voyage AI API keys (43 trailing chars, with a digit and a capital) |
+| `wandb_key` | `wandb_v1_…` Weights & Biases API keys (≥40 trailing chars). Older keys are 40 bare hex characters, like a git commit, and are kept |
 | `neon_api_key` | `napi_…` Neon API keys (64 trailing chars) |
 | `supabase_token` | `sbp_…` Supabase personal access tokens (40 hex chars) and `sb_secret_…` project secret keys (≥20 trailing chars). Public `sb_publishable_…` keys are kept |
 | `sentry_token` | `sntryu_…` Sentry personal auth tokens (64 hex chars) and `sntrys_…` organization auth tokens |
@@ -110,6 +125,10 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `postman_key` | `PMAK-…` Postman API keys (24 hex + `-` + 34 hex) |
 | `sonar_token` | `squ_…`, `sqa_…`, `sqp_…` SonarQube tokens (40 hex chars) and `sqco_…` SonarCloud tokens (59 chars) |
 | `new_relic_key` | `NRAK-…` New Relic user API keys (27 trailing characters) |
+| `dynatrace_token` | `dt0c01.….…` Dynatrace API tokens (24 + `.` + 64 chars) |
+| `harness_token` | `pat.….….…` Harness personal access tokens |
+| `easypost_key` | `EZAK…` and `EZTK…` EasyPost API keys (54 trailing alphanumerics) |
+| `flutterwave_key` | `FLWSECK-…-X` and `FLWSECK_TEST-…-X` Flutterwave secret keys. Public `FLWPUBK…` keys are kept |
 | `figma_token` | `figd_…` Figma personal access tokens (≥40 trailing chars) |
 | `scalingo_token` | `tk-us-…` Scalingo API tokens (48 trailing chars) |
 | `airtable_token` | `pat….…` Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex chars) |
@@ -119,7 +138,19 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `heroku_key` | `HRKU-AA…` Heroku API keys (58 trailing chars) |
 | `prefect_key` | `pnu_…` Prefect Cloud API keys (36 trailing alphanumerics) |
 | `atlassian_token` | `ATATT3…` Atlassian API tokens for Jira, Confluence and Bitbucket (186 trailing chars). A token sent base64-encoded in an `Authorization: Basic` header hides the prefix, so only the generic `basic_auth` pattern (`CLAUDE_MEM_REDACT_GENERIC_ENABLED`) catches it |
+| `bitbucket_token` | `ATCTT3…` Bitbucket repository, project and workspace access tokens and `ATBB…` app passwords |
+| `elevenlabs_key` | `sk_…` ElevenLabs API keys (48 hex chars) |
+| `fireworks_key` | `fw_…` Fireworks AI API keys (20-40 trailing alphanumerics) |
+| `tavily_key` | `tvly-…` Tavily API keys (≥20 trailing chars) |
+| `firecrawl_key` | `fc-…` Firecrawl API keys (32 hex chars) |
+| `hubspot_token` | `pat-na1-…`, `pat-eu1-…` HubSpot private app access tokens (region + UUID) |
+| `vercel_blob_token` | `vercel_blob_rw_…` Vercel Blob read-write tokens |
+| `dropbox_token` | `sl.…` and `sl.u.…` Dropbox access tokens (≥130 trailing chars) |
+| `typeform_token` | `tfp_…` Typeform personal access tokens (40-59 trailing chars) |
+| `jfrog_token` | `AKCp…` JFrog Artifactory API keys (69 trailing chars) and `cmVmdGtu…` reference tokens (56) |
+| `mailchimp_key` | `…-us12` Mailchimp Marketing API keys (32 hex chars + the data center) |
 | `slack_webhook` | the secret of Slack incoming webhook URLs (`hooks.slack.com/services/T…/B…/…`, workflow and trigger URLs); the host and ids are kept |
+| `chat_webhook` | the secret of Zapier, Feishu / Lark, Google Chat, DingTalk and WeCom webhook URLs; the host and ids are kept |
 | `discord_webhook` | the token of Discord webhook URLs (`discord.com/api/webhooks/<id>/<token>`, `discordapp.com` too); the host and id are kept |
 | `claude_mem_key` | claude-mem's own server API keys (`cmem_…`) and cmem.ai Pro memory keys (`cm_pro_…`) |
 | `cookie_header` | the value of a `Cookie:` or `Set-Cookie:` header, whatever the cookie is named (`curl -v` output, proxy logs, JSON header objects); the header name is kept. The value has to start with `name=`, hold an id (12 or more characters with a digit) or be a single word assigned without spaces (`COOKIE=…` in a `.env` file), so source code such as `const cookie = parse(header);` is left alone |
@@ -140,7 +171,7 @@ Credentials without a vendor prefix (a database password, an internal token) nee
 | Name | Catches |
 |---|---|
 | `generic_password` | values assigned to a `password` / `passwd` key or a `*_PWD` key (`DB_PASSWORD=…`, `MYSQL_PWD=…`), in shell, yaml or JSON style |
-| `generic_token` | values assigned to a `*_TOKEN` / `*_SECRET` / `*_API_KEY` key (e.g. `AUTH_TOKEN=…`, `"client_secret": "…"`), and to a bare `token` / `secret` / `api_key` key in config-style positions only: a quoted JSON key (`"secret": "…"`), an env or query assignment (`api_key=…`, `?token=…`), a CLI flag, prefixed ones included (`--token=…`, `--api-key …`, `--auth-token …`, `--client-secret=…`) or a yaml line (`token: …`). Source code such as `const token = getToken();` is left alone |
+| `generic_token` | values assigned to a `*_TOKEN` / `*_SECRET` / `*_API_KEY` key (e.g. `AUTH_TOKEN=…`, `"client_secret": "…"`), to the same names in camelCase when the value is quoted or follows `=` (`"accessToken": "…"`, `apiKey: '…'`, `clientSecret=…`), and to a bare `token` / `secret` / `api_key` key in config-style positions only: a quoted JSON key (`"secret": "…"`), an env or query assignment (`api_key=…`, `?token=…`), an `X-Api-Key` header, a CLI flag, prefixed ones included (`--token=…`, `--api-key …`, `--auth-token …`, `--client-secret=…`) or a yaml line (`token: …`). Source code such as `const token = getToken();` is left alone |
 | `bearer_token` | the value after `Authorization: Bearer …` or `Proxy-Authorization: Bearer …` |
 | `basic_auth` | the credentials after `Authorization: Basic …` or `Proxy-Authorization: Basic …` (base64 of `user:password`) |
 

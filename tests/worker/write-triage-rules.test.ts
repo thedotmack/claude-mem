@@ -102,6 +102,23 @@ describe('low-value tool events', () => {
   });
 });
 
+describe('deployment commands', () => {
+  it.each([
+    'kubectl apply -f app.yaml', 'kubectl -n web delete pod a', 'kubectl --context prod rollout restart deploy/web', 'kubectl scale deploy/web --replicas=3',
+    'helm upgrade --install web ./chart', 'helm --kube-context prod rollback web 2', 'terraform apply -auto-approve', 'terraform -chdir=infra destroy',
+    'tofu apply', 'terraform state rm aws_s3_bucket.a', 'docker-compose up -d', 'docker-compose -f prod.yml down',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'kubectl get pods -n set', 'kubectl rollout status deploy/web', 'kubectl apply -f app.yaml --dry-run=client', 'kubectl logs run',
+    'helm list', 'helm template web ./chart', 'terraform plan', 'terraform state list', 'docker-compose ps', 'docker-compose logs build',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
+
 describe('consecutive read fingerprint', () => {
   it.each(['Read', 'read_file', 'view_file'])('keeps the first %s and skips identical successors', toolName => {
     const event = { ...read, toolName };
@@ -225,6 +242,21 @@ describe('mutating shell events', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
   });
 
+  it.each([
+    'curl -XPOST https://example.com', 'curl -sXDELETE https://example.com/items/1', 'curl --request=PUT https://example.com',
+    `curl --json '{"a":1}' https://example.com`, 'curl -sSLo tool.tgz https://example.com/a', 'curl -fsSLO https://example.com/a',
+    'curl -d@body.json https://example.com', 'curl -H "Accept: */*" -sX PATCH https://example.com',
+  ])('protects %s, with its options joined', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'curl -sXGET https://example.com', 'curl -sSL https://example.com', 'curl -Hdo:Xo https://example.com', 'curl -u dO:x https://example.com',
+    'curl -so /dev/null -w "%{http_code}" https://example.com',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+
   it('protects argv array commands (e.g. Codex shell tool)', () => {
     expect(isProtectedMutatingShellCommand('execute_pwsh', { command: 'Remove-Item old.txt' })).toBe(true);
     expect(isProtectedMutatingShellCommand('shell', { command: ['bash', '-lc', 'git add .'] })).toBe(true);
@@ -245,5 +277,22 @@ describe('mutating shell events', () => {
     'gh pr list', 'sqlite3 db "SELECT * FROM items;"',
   ])('leaves %s eligible for triage', command => {
     expect(isProtectedMutatingEvent('Bash', command)).toBe(false);
+  });
+});
+
+describe('GitHub CLI writes', () => {
+  it.each([
+    'gh pr -R acme/web merge 3', 'gh -R acme/web pr merge 3', 'gh --repo=acme/web issue close 4', 'gh -Racme/web pr merge 3',
+    'gh api -XDELETE repos/a/b/labels/x', 'gh api --method=PATCH repos/a/b', 'gh release upload v1 app.zip',
+    'gh workflow run deploy.yml', 'gh run rerun 12', 'gh secret set TOKEN', 'gh repo clone a/b', 'gh label create bug',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'gh pr -R acme/web list', 'gh -R acme/web pr view 3', 'gh api -XGET repos/a/b', 'gh api --method=GET repos/a/b',
+    'gh run list', 'gh run view 12 --log', 'gh workflow view deploy.yml', 'gh secret list',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });

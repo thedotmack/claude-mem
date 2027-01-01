@@ -111,6 +111,24 @@ describe('SearchManager.timeline() anchor dispatch', () => {
     expectAnchorRendered(text, middle.id);
   });
 
+  it.each(['P', '#P'])('a prompt ID as search prints it (%s<n>) anchors on the prompt', async prefix => {
+    const middle = seeded[24];
+    const promptId = store.saveUserPrompt(CONTENT_SESSION_ID, 2, 'Please fix the login redirect', undefined, undefined, undefined, middle.epoch + 1_000);
+    const response = await manager.timeline({ anchor: `${prefix}${promptId}`, depth_before: 2, depth_after: 2 });
+
+    expect(response.isError).not.toBe(true);
+    const text: string = response.content[0].text;
+    expect(extractObservationIds(text)).toEqual(seeded.slice(23, 27).map(o => o.id));
+    expect(text).toContain('Please fix the login redirect');
+    expect(text.split('\n').find(line => line.includes('User Prompt'))).toEndWith('<- **ANCHOR**');
+  });
+
+  it('a prompt ID that does not exist says so', async () => {
+    const response = await manager.timeline({ anchor: '#P99999' });
+    expect(response.isError).toBe(true);
+    expect(response.content[0].text).toBe('Prompt #99999 not found');
+  });
+
   it('(e) garbage anchor "123abc" returns isError: true (does NOT swallow as numeric)', async () => {
     const response = await manager.timeline({
       anchor: '123abc',

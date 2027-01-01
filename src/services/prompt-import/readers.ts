@@ -738,16 +738,25 @@ function* readOpenCodeMessages(path: string, role: 'user' | 'assistant'): Genera
   }
 }
 
-function groupOpenCodeMessages(parts: OpenCodePart[], typedOnly: boolean): Array<{ first: OpenCodePart; text: string }> {
-  const messages = new Map<string, { first: OpenCodePart; pieces: string[] }>();
+function groupOpenCodeMessages(parts: OpenCodePart[], typedOnly: boolean) {
+  const messages = new Map<string, { first: OpenCodePart; pieces: string[]; withoutComments?: string[] }>();
   for (const part of parts) {
     const data = parseLine(part.data);
-    if (!data || typeof data.text !== 'string' || (typedOnly && (data.synthetic || data.ignored))) continue;
+    if (!data || typeof data.text !== 'string' || (typedOnly && data.ignored)) continue;
     const message = messages.get(part.messageId) ?? { first: part, pieces: [] };
+    // Like chat.message, retain V1 user comments but not synthetic file expansions.
+    // Earlier imports recorded only the ordinary text parts of these messages.
+    if (typedOnly && data.synthetic) {
+      if (data.metadata?.opencodeComment === undefined) continue;
+      message.withoutComments ??= message.pieces.slice();
+    } else message.withoutComments?.push(data.text);
     message.pieces.push(data.text);
     messages.set(part.messageId, message);
   }
-  return [...messages.values()].map(message => ({ first: message.first, text: message.pieces.join('\n').trim() }));
+  return [...messages.values()].map(({ first, pieces, withoutComments }) => ({
+    first, text: pieces.join('\n').trim(),
+    ...(withoutComments?.length ? { hookTextVariants: [withoutComments.join('\n').trim()] } : {}),
+  }));
 }
 
 export function resolveOpenCodeDbPath(homeDirectory = homedir()): string {
@@ -769,10 +778,11 @@ export function createOpenCodeReader(): AgentPromptReader {
     },
     async readPrompts(transcript, sink, sinceEpochMs) {
       for (const parts of readOpenCodeMessages(transcript.path, 'user')) {
-        for (const { first, text } of groupOpenCodeMessages(parts, true)) {
+        for (const { first, text, hookTextVariants } of groupOpenCodeMessages(parts, true)) {
           sink.session(first.sessionId);
           if (first.parentId || !text || first.createdAt < sinceEpochMs) continue;
-          sink.prompt({ agent: 'opencode', sessionId: first.sessionId, nativePromptId: first.messageId, at: first.createdAt, cwd: first.directory || null, text });
+          sink.prompt({ agent: 'opencode', sessionId: first.sessionId, nativePromptId: first.messageId, at: first.createdAt,
+            cwd: first.directory || null, text, ...(hookTextVariants ? { hookTextVariants } : {}) });
         }
       }
     },

@@ -28,6 +28,18 @@ test('only lockfile and generated diff sections are omitted, keeping paths and c
   }
 });
 
+test('the lockfiles of other package managers are omitted too', () => {
+  for (const name of ['npm-shrinkwrap.json', 'deno.lock', 'Pipfile.lock', 'pdm.lock', 'pubspec.lock', 'mix.lock',
+    'Podfile.lock', 'Package.resolved', 'packages.lock.json', 'flake.lock', '.terraform.lock.hcl']) {
+    expect(outcome(diff(name))).toBe(`[omitted diff for lockfile/generated file: ${name} (~7 lines)]\n`);
+    const body = 'hash '.repeat(1000);
+    expect(JSON.stringify(sanitizeObservationFields({
+      toolName: 'Read', toolInput: { file_path: `/app/${name}` }, toolOutput: { file: { content: body } },
+    }).toolOutput)).toContain('[omitted lockfile body');
+  }
+  for (const name of ['packages.json', 'Package.swift', 'main.tf', 'flake.nix']) expect(outcome(diff(name))).toBe(diff(name));
+});
+
 test('handles plain unified deletions, binary files and trailing command diagnostics', () => {
   const patch = '--- a/yarn.lock\n+++ /dev/null\n@@ -1 +0 @@\n-removed\n';
   const src = '--- a/lib.ts\n+++ b/lib.ts\n@@ -1 +1 @@\n-x\n+y\n';

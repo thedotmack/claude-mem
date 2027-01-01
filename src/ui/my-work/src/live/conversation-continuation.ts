@@ -17,7 +17,7 @@ import {
   type ConversationOpenedInApp,
 } from '../../../../shared/conversation-continuation.ts'
 import type { Request } from '../data.ts'
-import { legacyUntitledConversationTitle } from './to-work-model.ts'
+import { legacyUntitledConversationTitle, shortSessionId } from './to-work-model.ts'
 import type { ConversationContinuationEvent, ConversationContinuationRead, ConversationContinuationSource, WorkDataSource } from './work-data-source.ts'
 
 /**
@@ -98,13 +98,8 @@ export function conversationNaming(
   }
 }
 
-/**
- * The small monospace chip that tells a conversation from the others listed with it: the session id's first eight
- * characters, as the old title showed them, or "…" and its last eight when `anotherStartsTheSame` (Codex ids started
- * within a minute share their first eight; SESSION_ID_END says why the last eight tell them apart).
- */
-export const conversationIdChip = (conversationSessionId: string, anotherStartsTheSame: boolean) =>
-  anotherStartsTheSame ? `…${sessionIdEndOf(conversationSessionId)}` : conversationSessionId.slice(0, 8)
+/** The same short session id as By agent, compared here with the other listed conversations. */
+export const conversationIdChip = shortSessionId
 
 // ---- What a row shows
 
@@ -318,17 +313,6 @@ export function conversationReadFailureView(readFailure: string | null, isTrying
 }
 
 // ---- What a row's controls are called, and where focus goes after Send or Stop
-
-/**
- * The last eight characters of a session id, which tell apart conversations whose titles match. Why eight: they are 32
- * random bits, so two ids share them about once in four billion pairs. Both tools' ids end in random bits: a Claude Code
- * id is a random UUID (version 4), and a Codex id is a time-ordered one (version 7), whose first eight characters are the
- * top bits of the millisecond it started, the same for every id started in the same 65.5 seconds. The title shows those
- * first eight (to-work-model.ts). Checked on a real database: the last eight told every session id apart, while many
- * Codex ids shared their first eight.
- */
-const SESSION_ID_END = /.{8}$/
-const sessionIdEndOf = (conversationSessionId: string) => conversationSessionId.match(SESSION_ID_END)?.[0] ?? conversationSessionId
 
 /** What a conversation's message box, Send and Stop are called for a screen reader. */
 export interface ConversationControlNames { messageBox: ContinuationWords; sendButton: ContinuationWords; stopButton: ContinuationWords }

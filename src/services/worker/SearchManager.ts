@@ -4,6 +4,7 @@ import { formatDeepSearch } from '../../shared/deep-search-format.js';
 import { AppError } from '../server/ErrorHandler.js';
 
 import { SessionSearch } from '../sqlite/SessionSearch.js';
+import { normalizeStoredPromptText } from '../sqlite/prompt-storage.js';
 import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
@@ -35,6 +36,7 @@ import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
 import { isCategoryRequested, type SearchCategory, type SearchFallbackReason } from './search/types.js';
 import { MeaningSearchUnavailableError } from './search/errors.js';
 import { projectReadKeysFor } from './search/project-where-filter.js';
+import { withLowercase } from './search/with-lowercase.js';
 import { hydrateViewerSearchRows } from './PaginationHelper.js';
 import { parseBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { cutBranchScopeToStamped, resolveBranchScope, stampedCommitShas, type BranchScope } from '../git/branch-visibility.js';
@@ -197,7 +199,7 @@ export class SearchManager {
    * markdown tables (with session/prompt rows interleaved). Returns the body
    * lines only; callers prepend their own title/window header. An item is the
    * anchor when its id matches a numeric anchorId (observation) or an "S{id}"
-   * string anchorId (session).
+   * (session) or "P{id}" (prompt) string anchorId.
    */
   private renderTimeline(
     filteredItems: TimelineItem[],
@@ -217,7 +219,8 @@ export class SearchManager {
       for (const item of dayItems) {
         const isAnchor = (
           (typeof anchorId === 'number' && item.type === 'observation' && item.data.id === anchorId) ||
-          (typeof anchorId === 'string' && anchorId.startsWith('S') && item.type === 'session' && `S${item.data.id}` === anchorId)
+          (typeof anchorId === 'string' && anchorId.startsWith('S') && item.type === 'session' && `S${item.data.id}` === anchorId) ||
+          (typeof anchorId === 'string' && item.type === 'prompt' && `P${item.data.id}` === anchorId)
         );
 
         if (item.type === 'session') {
@@ -244,12 +247,19 @@ export class SearchManager {
           }
 
           const prompt = item.data as UserPromptSearchResult;
-          const text = singleLineTitle(prompt.prompt_text);
-          const truncated = text.length > 100 ? retainTextHeadTail(text, 100, 0).head + '...' : text;
-
-          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})`);
-          lines.push(`> ${truncated}`);
-          lines.push('');
+          // A restored prompt may predate today's privacy and length limits.
+          const text = singleLineTitle(normalizeStoredPromptText(prompt.prompt_text));
+          const label = `**💬 User Prompt #P${prompt.id}**`;
+          if (isAnchor) {
+            // A large timestamp group can fill the MCP response before this
+            // row. Put its text first and keep its place in the chronology.
+            const time = formatTime(item.epoch);
+            lines.unshift(`${label} (turn ${prompt.prompt_number}, ${day} ${time}) <- **ANCHOR**`, `> ${text}`, '');
+            lines.push(`**💬 #P${prompt.id}** (${time}) — selected prompt above`, '');
+          } else {
+            const preview = text.length > 100 ? retainTextHeadTail(text, 100, 0).head + '...' : text;
+            lines.push(`${label} (turn ${prompt.prompt_number}, ${formatDateTime(item.epoch)})`, `> ${preview}`, '');
+          }
         } else if (item.type === 'observation') {
           const obs = item.data as ObservationSearchResult;
           const file = extractFirstFile(obs.files_modified, cwd, obs.files_read);
@@ -308,13 +318,14 @@ export class SearchManager {
     if (normalized.concepts && typeof normalized.concepts === 'string') {
       normalized.concepts = normalized.concepts.split(',').map((s: string) => s.trim()).filter(Boolean);
     }
+    if (Array.isArray(normalized.concepts)) normalized.concepts = withLowercase(normalized.concepts);
 
     if (normalized.files && typeof normalized.files === 'string') {
       normalized.files = normalized.files.split(',').map((s: string) => s.trim()).filter(Boolean);
     }
 
-    if (normalized.obs_type && typeof normalized.obs_type === 'string') {
-      normalized.obs_type = normalized.obs_type.split(',').map((s: string) => s.trim()).filter(Boolean);
+    if (typeof normalized.obs_type === 'string') {
+      normalized.obs_type = normalized.obs_type.split(',');
     }
 
     if (normalized.type && typeof normalized.type === 'string' && normalized.type.includes(',')) {
@@ -397,6 +408,8 @@ export class SearchManager {
   private resolveTypeFilters(type: any, obs_type: any, concepts?: string[], files?: string[]): { category: any; effectiveObsType: any } {
     const CATEGORY_TYPES = ['all', 'observations', 'sessions', 'prompts'];
     const obsTypeValues = this.obsTypeValues(obs_type);
+    // An empty type list would become type IN () and exclude every observation.
+    const effectiveObsType = obsTypeValues.length ? obsTypeValues : undefined;
 
     if (type == null) {
       // obs_type and concepts only apply to observations. Without this scope they
@@ -404,20 +417,24 @@ export class SearchManager {
       // every summary and prompt as well. `type` already did this since #3281.
       // files applies to observations and summaries; prompts record no files.
       return {
-        category: obsTypeValues.length > 0 || concepts?.length ? 'observations'
+        category: effectiveObsType || concepts?.length ? 'observations'
           : files?.length ? ['observations', 'sessions'] : type,
-        effectiveObsType: obsTypeValues.length > 0 ? obsTypeValues : obs_type,
+        effectiveObsType,
       };
     }
 
     const typeValues = Array.isArray(type) ? type : [type];
-    const isCategorySelector = typeValues.length > 0 && typeValues.every(t => CATEGORY_TYPES.includes(t));
+    // `Observation` means `observations`. A type of that name is still found by `obs_type`.
+    const categories = typeValues.map(t => {
+      const name = String(t).trim().toLowerCase();
+      return CATEGORY_TYPES.find(category => category === name || category === `${name}s`);
+    });
 
-    if (isCategorySelector) {
-      return { category: typeValues.includes('all') ? 'all' : type, effectiveObsType: obs_type };
+    if (categories.length > 0 && categories.every(Boolean)) {
+      return { category: categories.includes('all') ? 'all' : Array.isArray(type) ? categories : categories[0], effectiveObsType };
     }
 
-    const mergedObsType = Array.from(new Set([...obsTypeValues, ...typeValues]));
+    const mergedObsType = Array.from(new Set([...obsTypeValues, ...withLowercase(typeValues)]));
 
     return { category: 'observations', effectiveObsType: mergedObsType };
   }
@@ -425,9 +442,9 @@ export class SearchManager {
   /** Trim repeated query values without splitting: a stored type may contain a comma. */
   private obsTypeValues(value: any): string[] {
     const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
-    return raw
+    return withLowercase(raw
       .map((item) => (typeof item === 'string' ? item.trim() : String(item)))
-      .filter((item) => !/^[\s,]*$/.test(item));
+      .filter((item) => !/^[\s,]*$/.test(item)));
   }
 
   /**
@@ -981,7 +998,7 @@ export class SearchManager {
   private parseNumericAnchor(anchor: unknown): number | null {
     if (typeof anchor === 'number') return anchor;
     if (typeof anchor !== 'string') return null;
-    // Search output names observations "#123" (sessions "#S5", accepted below).
+    // Search output names observations "#123" (sessions "#S5" and prompts "#P5", accepted below).
     const value = anchor.trim();
     const id = value.replace(/^#/, '');
     if (/^\d+$/.test(id)) return Number(id);
@@ -1107,6 +1124,18 @@ export class SearchManager {
         anchorEpoch = epochMs(sessions[0].created_at_epoch);
         anchorId = `S${sessionNum}`;
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
+      } else if (/^#?P\d+$/.test(anchor)) {
+        const promptNum = Number(anchor.replace(/^#?P/, ''));
+        if (!Number.isSafeInteger(promptNum) || promptNum <= 0) {
+          return { content: [{ type: 'text' as const, text: 'Invalid prompt anchor: must be P followed by a positive safe integer' }], isError: true };
+        }
+        const [prompt] = this.sessionStore.getUserPromptsByIds([promptNum], scope);
+        if (!prompt) {
+          return { content: [{ type: 'text' as const, text: `Prompt #${promptNum} not found` }], isError: true };
+        }
+        anchorEpoch = epochMs(prompt.created_at_epoch);
+        anchorId = `P${promptNum}`;
+        timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, prompt.project ? readKeysForAnchor(prompt.project) : readKeys, branchScope);
       } else {
         const date = new Date(anchor);
         if (isNaN(date.getTime()) || !isCalendarDatePrefix(anchor.trim())) {
@@ -1126,7 +1155,7 @@ export class SearchManager {
       return {
         content: [{
           type: 'text' as const,
-          text: 'Invalid anchor: must be observation ID (number), session ID (e.g., "S123"), or ISO timestamp'
+          text: 'Invalid anchor: must be observation ID (number), session ID (e.g., "S123"), prompt ID (e.g., "P123"), or ISO timestamp'
         }],
         isError: true
       };

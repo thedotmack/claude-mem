@@ -56,6 +56,7 @@ export async function buildMemoryBoard() {
       font-size: 14px;
       line-height: 1.5;
     }
+    html:lang(ja) { line-break: strict; }
     .shell { max-width: 1080px; margin: 0 auto; padding: 18px 22px 40px; }
     .topbar {
       display: flex;
@@ -97,7 +98,15 @@ export async function buildMemoryBoard() {
     .btn:disabled { opacity: .55; cursor: not-allowed; }
     .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 500; }
     .btn-primary:hover:not(:disabled) { opacity: .9; }
-    .btn-lang { min-width: 44px; text-align: center; }
+    .btn-lang {
+      appearance: auto;
+      padding: 5px 8px;
+      min-width: 88px;
+      max-width: 168px;
+      text-align: left;
+    }
+    .btn-lang:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-lang option { background: var(--bg); color: var(--fg); }
     .stats-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -270,6 +279,54 @@ export async function buildMemoryBoard() {
       background: color-mix(in srgb, var(--danger) 10%, transparent);
       color: var(--danger);
       font-size: 13px;
+    }
+    .update-banner {
+      margin: 12px 0 0;
+      padding: 10px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .update-banner--ok {
+      border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+      background: color-mix(in srgb, var(--ok) 9%, transparent);
+    }
+    .update-banner--available {
+      border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+      background: color-mix(in srgb, var(--accent) 10%, transparent);
+    }
+    .update-banner--error {
+      border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+      background: color-mix(in srgb, var(--danger) 10%, transparent);
+      color: var(--danger);
+    }
+    .update-banner-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .update-banner-text { flex: 1 1 200px; }
+    .update-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .update-cmd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
     }
     .modal-error {
       margin: 0 0 10px;

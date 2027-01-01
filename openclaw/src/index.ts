@@ -115,6 +115,7 @@ interface MessageReceivedEvent {
 
 interface EventContext {
   sessionKey?: string;
+  sessionId?: string;
   workspaceDir?: string;
   agentId?: string;
 }
@@ -816,7 +817,13 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     return baseProjectName;
   }
 
-  type TrackedSession = { canonicalKey: string; contentSessionId: string; aliases: Set<string> };
+  type TrackedSession = {
+    canonicalKey: string;
+    sessionId?: string;
+    contentSessionId: string;
+    aliases: Set<string>;
+    workspaceDir?: string;
+  };
   const sessionsByKey = new Map<string, TrackedSession>();
   const sessionsByAlias = new Map<string, TrackedSession>();
   type RecentPromptInit = { contentSessionId: string; project: string; prompt: string; nativePromptId?: string; timestamp: number };
@@ -831,9 +838,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     return true;
   }
 
-  type SessionTrackingContext = {
-    sessionKey?: string;
-    workspaceDir?: string;
+  type SessionTrackingContext = EventContext & {
     channelId?: string;
     conversationId?: string;
   };
@@ -849,18 +854,33 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     const session = sessionKey
       ? sessionsByKey.get(sessionKey)
       : aliases.map((alias) => sessionsByAlias.get(alias) ?? sessionsByKey.get(alias)).find(Boolean);
-    return { sessionKey, aliases, session };
+    const sessionId = typeof ctx.sessionId === "string" ? ctx.sessionId.trim() || undefined : undefined;
+    const differentSession = Boolean(session?.sessionId && sessionId && session.sessionId !== sessionId);
+    return { sessionKey, aliases, session, sessionId, differentSession };
   }
 
-  function rememberSessionContext(ctx: SessionTrackingContext): TrackedSession {
-    const { sessionKey, aliases, session } = resolveSessionContext(ctx);
+  function rememberSessionContext(ctx: SessionTrackingContext, startsSession = false): TrackedSession {
+    const { sessionKey, aliases, session, sessionId, differentSession } = resolveSessionContext(ctx);
     const canonicalKey = sessionKey || aliases[0];
-    const current = session ?? {
+    // A reset reuses the routing key. The host ID survives gateway restarts
+    // and keeps native prompt receipts scoped to the same conversation.
+    const current: TrackedSession = session && !differentSession ? session : {
       canonicalKey,
-      contentSessionId: `openclaw-${canonicalKey}-${Date.now()}`,
+      contentSessionId: sessionId
+        ? `openclaw-${canonicalKey}-session:${encodeURIComponent(sessionId)}`
+        : `openclaw-${canonicalKey}-${Date.now()}`,
       aliases: new Set<string>(),
     };
-    if (sessionKey && !session) sessionsByKey.set(sessionKey, current);
+    current.sessionId ??= sessionId;
+    // after_tool_call carries no workspaceDir, so keep the one the prompt hooks report.
+    if (ctx.workspaceDir) current.workspaceDir = ctx.workspaceDir;
+    if (session && differentSession) {
+      // A late tool or summary may still name the old session. It must not
+      // take over the route or borrow the new session's working directory.
+      if (!startsSession) return current;
+      if (session.canonicalKey === canonicalKey) releaseSession(session);
+    }
+    if (sessionKey) sessionsByKey.set(sessionKey, current);
     for (const alias of aliases) {
       const previous = sessionsByAlias.get(alias);
       if (previous === current) continue;
@@ -895,9 +915,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     return false;
   }
 
-  function clearSessionContext(ctx: SessionTrackingContext): void {
-    const { session } = resolveSessionContext(ctx);
-    if (!session) return;
+  function releaseSession(session: TrackedSession): void {
     if (sessionsByKey.get(session.canonicalKey) === session) sessionsByKey.delete(session.canonicalKey);
     for (const alias of session.aliases) sessionsByAlias.delete(alias);
   }
@@ -943,7 +961,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   // reach the prompt hook. A native prompt ID lets the worker recognize a
   // rebuilt or retried request as the prompt it already recorded.
   async function initSessionOnce(ctx: EventContext, promptText: string, via: string, nativePromptId?: string): Promise<void> {
-    const { contentSessionId } = rememberSessionContext(ctx);
+    const { contentSessionId, workspaceDir } = rememberSessionContext(ctx, true);
     const projectName = getProjectName(ctx);
 
     if (shouldSkipDuplicatePromptInit(contentSessionId, projectName, promptText, nativePromptId)) {
@@ -955,6 +973,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       contentSessionId,
       project: projectName,
       prompt: promptText,
+      // The worker checks CLAUDE_MEM_EXCLUDED_PROJECTS against the workspace.
+      ...(workspaceDir ? { cwd: workspaceDir } : {}),
       platformSource: PLATFORM_SOURCE,
       ...(nativePromptId ? { nativePromptId } : {}),
     }, api.logger);
@@ -962,8 +982,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     api.logger.info(`[claude-mem] Session initialized via ${via}: contentSessionId=${contentSessionId} project=${projectName}`);
   }
 
-  api.on("session_start", async (_event, ctx) => {
-    await initSessionOnce(ctx, "session start", "session_start");
+  api.on("session_start", async (event, ctx) => {
+    await initSessionOnce({ ...ctx, sessionId: event.sessionId || ctx.sessionId }, "session start", "session_start");
   });
 
   api.on("message_received", async (event, ctx) => {
@@ -1027,7 +1047,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
 
     if (toolName.startsWith("memory_")) return;
 
-    const { canonicalKey, contentSessionId } = rememberSessionContext(ctx);
+    const { canonicalKey, contentSessionId, workspaceDir } = rememberSessionContext(ctx);
 
     const failed = (typeof event.error === "string" && event.error.length > 0)
       || (event.result !== null && typeof event.result === "object"
@@ -1054,18 +1074,23 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       toolResponseText = toolResponseText.slice(0, MAX_TOOL_RESPONSE_LENGTH);
     }
 
-    // Fall back to the process cwd when the event carries no workspaceDir, so a
+    // Fall back to the process cwd when no hook reported a workspaceDir, so a
     // missing ctx field never silently drops a captured observation.
-    const workspaceDir = ctx.workspaceDir || process.cwd();
-    if (!ctx.workspaceDir) {
+    if (!workspaceDir) {
       api.logger.info(`[claude-mem] after_tool_call missing workspaceDir; using process.cwd(): session=${canonicalKey} tool=${toolName}`);
     }
 
     const params = event.params ?? {};
-    const toolInput = toolName === "read" && typeof params.path === "string"
-      && !(typeof params.file_path === "string" && params.file_path.length > 0)
-      ? { ...params, file_path: params.path }
-      : params;
+    let toolInput = params;
+    if (toolName === "read" && typeof params.path === "string"
+      && !(typeof params.file_path === "string" && params.file_path.length > 0)) {
+      toolInput = { ...params, file_path: params.path };
+    } else if (toolName === "apply_patch" && typeof params.input === "string") {
+      // The worker reads the changed files from `patch`. Renamed rather than
+      // copied, so the observer is not sent the patch twice.
+      const { input, ...rest } = params;
+      toolInput = { ...rest, patch: input };
+    }
     workerPostFireAndForget(workerPort, "/api/sessions/observations", {
       contentSessionId,
       tool_name: CAPTURE_TOOL_NAMES.get(toolName) ?? toolName,
@@ -1075,13 +1100,13 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       tool_response: failed ? { is_error: true, error: toolResponseText } : toolResponseText,
       // The worker needs the native ID to retain and link the raw tool receipt.
       ...(typeof event.toolCallId === "string" && event.toolCallId ? { tool_use_id: event.toolCallId } : {}),
-      cwd: workspaceDir,
+      cwd: workspaceDir || process.cwd(),
       platformSource: PLATFORM_SOURCE,
     }, api.logger);
   });
 
   api.on("agent_end", async (event, ctx) => {
-    const { contentSessionId } = rememberSessionContext(ctx);
+    const { contentSessionId, workspaceDir } = rememberSessionContext(ctx);
 
     let lastAssistantMessage = "";
     if (Array.isArray(event.messages)) {
@@ -1106,14 +1131,17 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     await workerPost(workerPort, "/api/sessions/summarize", {
       contentSessionId,
       last_assistant_message: lastAssistantMessage,
+      ...(workspaceDir ? { cwd: workspaceDir } : {}),
       platformSource: PLATFORM_SOURCE,
       // Without a time a private turn's reply is filed under the last public prompt.
       enqueuedAtEpochMs: Date.now(),
     }, api.logger);
   });
 
-  api.on("session_end", async (_event, ctx) => {
-    clearSessionContext(ctx);
+  api.on("session_end", async (event, ctx) => {
+    const { session, differentSession } = resolveSessionContext({ ...ctx, sessionId: event.sessionId || ctx.sessionId });
+    if (!session || differentSession) return;
+    releaseSession(session);
     api.logger.info(`[claude-mem] Session tracking cleaned up`);
   });
 

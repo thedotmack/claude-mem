@@ -114,6 +114,17 @@ describe('one counting rule', () => {
 });
 
 describe('timeline search and kinds', () => {
+  it('finds an observation by both its original and merged project', () => {
+    const original = { ...observation(42, 'Invoice retry'), project: 'work-17' };
+    const merged = { ...original, merged_into_project: 'billing-core' };
+    expect(matchesSearch(merged, 'billing-core')).toBe(true);
+    expect(matchesSearch(merged, 'work-17')).toBe(true);
+    expect(matchesSearch(merged, 'BILLING-core retry work-17')).toBe(true);
+    expect(matchesSearch(merged, '#42')).toBe(true);
+    expect(matchesSearch(merged, '#4')).toBe(false);
+    expect(matchesSearch(original, 'billing-core')).toBe(false);
+  });
+
   it('matches every word anywhere in the row, ignoring case', () => {
     expect(matchesSearch(observation(1, 'Pinned Bar works'), 'bar PINNED')).toBe(true);
     expect(matchesSearch(observation(1), 'narrative fact')).toBe(true);

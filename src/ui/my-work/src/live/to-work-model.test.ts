@@ -562,6 +562,21 @@ test('two sessions in one folder carry the start of their sessions, and only the
   assert.deepEqual(sessions, { one: 'f75ded15', two: '30809f06', elsewhere: null, sub: null })
 })
 
+test('By agent uses session endings only where distinct Codex sessions would still read alike', () => {
+  const agent = (id: string, project: string, contentSessionId: string) =>
+    ({ id, label: 'Codex', platformSource: 'codex', sessionTitle: null, project, contentSessionId })
+  const first = '01a201cd-0011-778a-b928-3dc3a1b2c3d4'
+  const second = '01a201cd-793a-7520-9a24-36b7f8e7d6c5'
+  const later = '01a20200-cc00-7218-b3de-738d33c554f9'
+  const elsewhere = '01a201cd-8464-7037-8000-555d443336ef'
+  const { agents } = toWorkModel({ ...baseSnapshot, humanRequests: [], agents: [
+    agent('one', '/work/atlas', first), agent('two', '/work/atlas', second), agent('three', '/work/atlas', later),
+    // The same start under a different heading, and the same session seen twice, do not need endings.
+    agent('four', '/work/luna', elsewhere), agent('five', '/work/luna', elsewhere),
+  ] }, snapshotTime(baseSnapshot))
+  assert.deepEqual(agents.map((entry) => entry.sessionShortId), ['…a1b2c3d4', '…f8e7d6c5', '01a20200', '01a201cd', '01a201cd'])
+})
+
 test('a bucket copy keeps its deliverable mark for the front of the card; other products carry none, and a gone copy is left out', async () => {
   const { isCardDeliverable } = await import('../lib/deliverables.ts')
   const { request } = mapOne({ workProduct: [
@@ -663,6 +678,16 @@ test('recorded observations without work-state items do not claim no agent work 
   const raw: WorkViewHumanRequest = { ...syntheticRequest(), activity: [{ id: 'observation-42', kind: 'observation', title: 'Cards built', detail: 'Ready for review', atEpoch: Date.parse('2026-10-21T12:00:00Z'), url: '/api/work-view/evidence/observation/42' }] }
   const model = toWorkModel(snapshotWith([raw]), Date.parse('2026-10-22T12:00:00Z'))
   assert.deepEqual(model.requests[0].next, { who: 'bot', missing: 'not-recorded' })
+})
+
+test('a request keeps both sides of comparisons in its activity while stripping markup', () => {
+  const at = Date.parse('2026-10-21T12:00:00Z')
+  const activity: WorkViewHumanRequest['activity'] = [{
+    id: 'work-state-7', kind: 'work-state', title: 'Retry if errors < 5 and latency > 50 ms',
+    detail: '<strong>Skip</strong> if x<min && y>max, or count<=2', atEpoch: at, url: '/api/work-view/evidence/work-state/7',
+  }]
+  const [request] = toWorkModel(snapshotWith([{ ...syntheticRequest(), activity }]), at).requests
+  assert.equal(request.granular[0].text, 'Retry if errors < 5 and latency > 50 ms: Skip if x<min && y>max, or count<=2')
 })
 
 test('a request names the conversation its newest record was written in, read before records with no words are left out (design pass Phase 9)', () => {

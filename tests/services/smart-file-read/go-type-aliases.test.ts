@@ -24,6 +24,6 @@ describe('go-type-aliases', () => {
     ]);
     expect(file.symbols[1].signature).toBe('type Handler = func(name string) error');
     expect(file.symbols[1].jsdoc).toBe('// Handler handles a request.');
-    expect(file.symbols[2].signature).toBe('type Set[T comparable] = map[T]struct');
+    expect(file.symbols[2].signature).toBe('type Set[T comparable] = map[T]struct{}');
   }, 120000);
 });

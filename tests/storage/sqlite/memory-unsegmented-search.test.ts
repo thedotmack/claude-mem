@@ -16,6 +16,40 @@ describe('server memory search for unsegmented scripts', () => {
     } finally { db.close(); }
   });
 
+  it.each(['src\\项目\\index.ts', '配置_key="dark"'])('matches list entries as plain text: %s', literal => {
+    const db = new Database(':memory:');
+    try {
+      const project = new ProjectsRepository(db).create({ name: 'Search' });
+      const repo = new MemoryItemsRepository(db);
+      const note = { projectId: project.id, kind: 'manual', type: 'note' } as const;
+      const encoded = JSON.stringify(literal).slice(1, -1);
+      const fact = repo.create({ ...note, facts: [`Saved ${literal}`] });
+      const concept = repo.create({ ...note, concepts: [literal] });
+      const text = repo.create({ ...note, text: literal });
+      const escaped = repo.create({ ...note, facts: [encoded] });
+
+      expect(repo.search(project.id, literal).map(row => row.id).sort()).toEqual([fact.id, concept.id, text.id].sort());
+      expect(repo.search(project.id, encoded).map(row => row.id)).toEqual([escaped.id]);
+    } finally { db.close(); }
+  });
+
+  it.each(['数据\\池', '配置_key="dark"'])('uses the same legacy list entries as the reader: %s', literal => {
+    const db = new Database(':memory:');
+    try {
+      const project = new ProjectsRepository(db).create({ name: 'Search' });
+      const repo = new MemoryItemsRepository(db);
+      const matches = [literal, JSON.stringify(literal), `[]\0${literal}`];
+      const ignored = [JSON.stringify({ literal }), JSON.stringify([[literal], { literal }])];
+      const ids = [...matches, ...ignored].map(facts => {
+        const item = repo.create({ projectId: project.id, kind: 'manual', type: 'note', text: 'legacy' });
+        db.prepare('UPDATE memory_items SET facts = ? WHERE id = ?').run(facts, item.id);
+        return item.id;
+      });
+
+      expect(repo.search(project.id, literal).map(row => row.id).sort()).toEqual(ids.slice(0, matches.length).sort());
+    } finally { db.close(); }
+  });
+
   it('keeps Latin terms conjunctive and filters before applying the limit', () => {
     const db = new Database(':memory:');
     try {

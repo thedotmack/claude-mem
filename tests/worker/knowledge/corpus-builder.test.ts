@@ -2,6 +2,8 @@ import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 import { describe, expect, it, mock } from 'bun:test';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { CorpusBuilder } from '../../../src/services/worker/knowledge/CorpusBuilder.js';
+import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 
 const bugfixObservation = {
   id: 42,
@@ -70,6 +72,71 @@ describe('CorpusBuilder observation type filters', () => {
     expect(corpus.observations).toHaveLength(1);
     expect(corpus.observations[0]?.id).toBe(bugfixObservation.id);
     expect(write).toHaveBeenCalledWith(corpus);
+  });
+
+  it('matches types and concepts whatever their case, and trims a listed type', async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const sessionId = store.createSDKSession('host', 'case-project', 'ask');
+      store.ensureMemorySessionIdRegistered(sessionId, 'memory');
+      const save = (type: string, concept: string) => store.storeObservation('memory', 'case-project', {
+        type, title: `${type} ${concept}`, subtitle: null, narrative: null, facts: [], concepts: [concept], files_read: [], files_modified: [],
+      }, 1);
+      save('bugfix', 'gotcha');
+      save('decision', 'trade-off');
+      save('Risk', 'Custom');
+      const builder = new CorpusBuilder(store, new SearchOrchestrator(new SessionSearch(store.db), store, null), {} as any);
+      const titles = async (filter: Parameters<CorpusBuilder['build']>[2]) =>
+        (await builder.build('case', '', { project: 'case-project', ...filter }, { writeFile: false })).observations.map(o => o.title).sort();
+
+      expect(await titles({ types: ['BugFix'] })).toEqual(['bugfix gotcha']);
+      expect(await titles({ types: ['bugfix', ' decision'] })).toEqual(['bugfix gotcha', 'decision trade-off']);
+      expect(await titles({ concepts: ['Gotcha'] })).toEqual(['bugfix gotcha']);
+      expect(await titles({ types: ['Risk'], concepts: ['Custom'] })).toEqual(['Risk Custom']);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe('CorpusBuilder query with a limit', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  async function buildLimited(searchByMeaning: boolean, nearest: (ids: number[]) => number[]) {
+    const store = new SessionStore(':memory:');
+    try {
+      const sessionId = store.createSDKSession('host', 'query-project', 'ask');
+      store.ensureMemorySessionIdRegistered(sessionId, 'memory');
+      const start = Date.now() - 10 * dayMs;
+      // The two about hooks are the oldest; each later one only mentions a hook.
+      const ids = ['Hooks architecture', 'Hooks lifecycle architecture', 'Invoice layout', 'Billing copy', 'Font sizes'].map((title, day) =>
+        store.storeObservation('memory', 'query-project', {
+          type: 'discovery', title, subtitle: null, narrative: day < 2 ? 'hooks architecture' : `${'Unrelated words about a page. '.repeat(20)} hooks architecture`,
+          facts: [], concepts: [], files_read: [], files_modified: [],
+        }, 1, 0, start + day * dayMs).id);
+      const vectors = searchByMeaning ? fixedVectorSearch(rankedHits('observation', nearest(ids))) : null;
+      const builder = new CorpusBuilder(store, new SearchOrchestrator(new SessionSearch(store.db), store, vectors), {} as any);
+      return await builder.build('hooks', '', { project: 'query-project', query: 'hooks architecture', limit: 2 }, { writeFile: false });
+    } finally {
+      store.close();
+    }
+  }
+
+  it('keeps the best matches, oldest first, rather than the newest', async () => {
+    const corpus = await buildLimited(true, ids => [ids[1], ids[0], ids[4], ids[2], ids[3]]);
+    expect(corpus.observations.map(o => o.title)).toEqual(['Hooks architecture', 'Hooks lifecycle architecture']);
+    expect(corpus.keywordFallback).toBeUndefined();
+  });
+
+  it('does the same with search by meaning turned off', async () => {
+    const corpus = await buildLimited(false, () => []);
+    expect(corpus.observations.map(o => o.title)).toEqual(['Hooks architecture', 'Hooks lifecycle architecture']);
+  });
+
+  it('still says so when only keywords matched', async () => {
+    const corpus = await buildLimited(true, () => []);
+    expect(corpus.observations).toHaveLength(2);
+    expect(corpus.keywordFallback).toBe(true);
   });
 });
 

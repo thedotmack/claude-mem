@@ -37,9 +37,13 @@ interface StubWorkerState {
   failHealth: boolean;
   failStats: boolean;
   failSearch: boolean;
+  failSearchType: '' | 'observations' | 'sessions';
   failObservations: boolean;
   failSave: boolean;
   failDelete: boolean;
+  failVersionCheck: boolean;
+  latestPromotedVersion: string;
+  versionCheckQueries: Array<Record<string, unknown>>;
   statsHits: number;
   projectsHits: number;
   observationQueries: Array<Record<string, unknown>>;
@@ -63,9 +67,13 @@ async function withBoardServer(
     failHealth: false,
     failStats: false,
     failSearch: false,
+    failSearchType: '',
     failObservations: false,
     failSave: false,
     failDelete: false,
+    failVersionCheck: false,
+    latestPromotedVersion: '18.4.0',
+    versionCheckQueries: [],
     statsHits: 0,
     projectsHits: 0,
     observationQueries: [],
@@ -109,6 +117,24 @@ async function withBoardServer(
       return;
     }
     res.json({ success: true, snapshot: { name: 'claude-mem-20261231.db', bytes: 204800 } });
+  });
+  app.get('/api/version/check', (req, res) => {
+    workerState.versionCheckQueries.push(req.query as Record<string, unknown>);
+    if (workerState.failVersionCheck) {
+      res.status(502).json({ error: 'promoted release unreachable', currentVersion: '18.4.0' });
+      return;
+    }
+    const latest = workerState.latestPromotedVersion;
+    const updateAvailable = latest !== '18.4.0';
+    res.json({
+      status: updateAvailable ? 'update-available' : 'up-to-date',
+      currentVersion: '18.4.0',
+      latestVersion: latest,
+      updateAvailable,
+      checkedAt: '2027-01-01T00:00:00.000Z',
+      releaseUrl: `https://github.com/thedotmack/claude-mem/releases/tag/v${latest}`,
+      updateCommand: 'npx claude-mem update',
+    });
   });
   app.get('/api/observations', (req, res) => {
     workerState.observationQueries.push(req.query as Record<string, unknown>);
@@ -218,7 +244,7 @@ async function withBoardServer(
             platform_source: 'antigravity-cli',
             custom_title: 'Older auth session',
             summary_title: null,
-            first_prompt: 'Verify auth pagination',
+            first_prompt: 'Verify auth pagination for İstemci',
             started_at_epoch: 1798620000000,
             item_count: 3,
           },
@@ -244,7 +270,7 @@ async function withBoardServer(
           project: 'global',
           platform_source: 'antigravity-cli',
           custom_title: null,
-          summary_title: 'Docs cleanup',
+          summary_title: 'Docs cleanup for Café',
           first_prompt: 'Update README',
           started_at_epoch: 1798685000000,
           item_count: 2,
@@ -255,13 +281,37 @@ async function withBoardServer(
   });
   app.get('/api/search', (req, res) => {
     workerState.searchQueries.push(req.query as Record<string, unknown>);
-    if (workerState.failSearch) {
-      res.status(500).json({ error: 'search index unavailable' });
+    const reqType = typeof req.query.type === 'string' ? req.query.type : '';
+    if (workerState.failSearch || (workerState.failSearchType && reqType === workerState.failSearchType)) {
+      res.status(500).json({ error: `${reqType || 'search'} index unavailable` });
       return;
     }
     const reqLimit = Number(req.query.limit) || 20;
     const reqOffset = Number(req.query.offset) || 0;
     const obsType = typeof req.query.obs_type === 'string' ? req.query.obs_type : '';
+    if (reqType === 'sessions') {
+      res.json({
+        observations: [],
+        sessions: [
+          {
+            id: 501,
+            project: 'demo',
+            platform_source: 'antigravity-cli',
+            request: 'Auth token refresh',
+            investigated: 'Checked expiry window',
+            learned: 'Retry once on 401',
+            completed: 'Shipped refresh guard',
+            next_steps: '',
+            notes: '',
+            created_at: '2026-12-31T03:00:00Z',
+            created_at_epoch: 1798686000000,
+          },
+        ],
+        prompts: [],
+        totalResults: 1,
+      });
+      return;
+    }
     const rows = reqOffset > 0
       ? [
           {
@@ -526,7 +576,13 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
           'narrative',
         ]);
 
-        for (const appTool of ['app_fetch_dashboard', 'app_add_memory', 'app_delete_memory', 'app_trigger_backup']) {
+        for (const appTool of [
+          'app_fetch_dashboard',
+          'app_add_memory',
+          'app_delete_memory',
+          'app_trigger_backup',
+          'app_check_update',
+        ]) {
           expect(byName.get(appTool)?._meta?.ui?.visibility).toEqual(['app']);
         }
 
@@ -669,6 +725,18 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(searchPage2.structuredContent.hasMore).toBe(false);
         expect(searchPage2.structuredContent.nextOffset).toBe(2);
 
+        const byTitle = await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { query: 'Cafe\u0301' },
+        });
+        expect(byTitle.structuredContent).toMatchObject({ sessions: [{ contentSessionId: 'sess-2' }] });
+
+        const byPrompt = await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { section: 'sessions', offset: 2, query: 'istemci' },
+        });
+        expect(byPrompt.structuredContent).toMatchObject({ sessions: [{ contentSessionId: 'sess-3' }] });
+
         // Failed search & failed stats surface real errors + isError: true instead of fake 0 / empty
         workerState.failStats = true;
         workerState.failSearch = true;
@@ -682,6 +750,31 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(failedDash.structuredContent.errors.search).toContain('search index unavailable');
         workerState.failStats = false;
         workerState.failSearch = false;
+
+        // When obsType + query run separate requests, a failure in one section stays scoped to that section
+        workerState.failSearchType = 'observations';
+        const obsFailOnly = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { query: 'auth', obsType: 'bugfix' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(obsFailOnly.isError).toBe(true);
+        expect(obsFailOnly.structuredContent.errors.observations).toContain('observations index unavailable');
+        expect(obsFailOnly.structuredContent.errors.summaries).toBeUndefined();
+        expect(obsFailOnly.structuredContent.errors.search).toBeUndefined();
+        expect(obsFailOnly.structuredContent.summaries).toHaveLength(1);
+        expect(obsFailOnly.structuredContent.summaries[0].id).toBe(501);
+
+        workerState.failSearchType = 'sessions';
+        const sumFailOnly = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { query: 'auth', obsType: 'bugfix' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(sumFailOnly.isError).toBe(true);
+        expect(sumFailOnly.structuredContent.errors.summaries).toContain('sessions index unavailable');
+        expect(sumFailOnly.structuredContent.errors.observations).toBeUndefined();
+        expect(sumFailOnly.structuredContent.errors.search).toBeUndefined();
+        expect(sumFailOnly.structuredContent.observations).toHaveLength(2);
+        workerState.failSearchType = '';
 
         // Add manual memory via /api/memory/save (success and failure isError)
         const addRes = (await client.callTool({
@@ -742,6 +835,49 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(backupOn.isError).toBeFalsy();
         expect(backupOn.structuredContent.ok).toBe(true);
         expect(backupOn.structuredContent.snapshot?.name).toBe('claude-mem-20261231.db');
+
+        // Update check (up-to-date, update-available with force, and failure with isError: true)
+        const updateUpToDate = (await client.callTool({ name: 'app_check_update', arguments: {} })) as {
+          isError?: boolean;
+          structuredContent: Record<string, any>;
+        };
+        expect(updateUpToDate.isError).toBeFalsy();
+        expect(updateUpToDate.structuredContent).toMatchObject({
+          ok: true,
+          status: 'up-to-date',
+          currentVersion: '18.4.0',
+          latestVersion: '18.4.0',
+          updateAvailable: false,
+        });
+
+        workerState.latestPromotedVersion = '18.5.0';
+        const updateAvailable = (await client.callTool({
+          name: 'app_check_update',
+          arguments: { force: true },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(updateAvailable.isError).toBeFalsy();
+        expect(workerState.versionCheckQueries[1]).toEqual({ force: 'true' });
+        expect(updateAvailable.structuredContent).toMatchObject({
+          ok: true,
+          status: 'update-available',
+          currentVersion: '18.4.0',
+          latestVersion: '18.5.0',
+          updateAvailable: true,
+          updateCommand: 'npx claude-mem update',
+        });
+
+        workerState.failVersionCheck = true;
+        const updateFail = (await client.callTool({ name: 'app_check_update', arguments: {} })) as {
+          isError?: boolean;
+          structuredContent: Record<string, any>;
+        };
+        expect(updateFail.isError).toBe(true);
+        expect(updateFail.structuredContent).toMatchObject({
+          ok: false,
+          currentVersion: '18.4.0',
+          error: 'promoted release unreachable',
+        });
+        workerState.failVersionCheck = false;
       },
     );
   }, 30_000);

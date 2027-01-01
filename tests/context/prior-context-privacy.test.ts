@@ -38,11 +38,43 @@ describe('prior-session context privacy', () => {
     });
   });
 
+  it('leaves out the reply to a wholly private prompt', () => {
+    const user = (content: unknown, extra = {}) => JSON.stringify({ type: 'user', message: { content }, ...extra });
+    const secretTurn = [
+      user('<private>What does the offer letter say?</private>'),
+      line('Let me read the letter.'),
+      user([{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'letter' }]),
+      user('<task-notification>done</task-notification>', { origin: { kind: 'task-notification' } }),
+      line('The offer is 90,000 a year.'),
+    ];
+    fixture([user('Fix the build.'), line('The build is fixed.'), ...secretTurn], path => {
+      expect(extractPriorMessages(path).assistantMessage).toBe('The build is fixed.');
+    });
+    fixture(secretTurn, path => {
+      expect(extractPriorMessages(path).assistantMessage).toBe('');
+    });
+    fixture([...secretTurn, user('Fix <private>this</private> test.'), line('The test passes.')], path => {
+      expect(extractPriorMessages(path).assistantMessage).toBe('The test passes.');
+    });
+  });
+
   it('does not treat a private-only latest reply as usable prior context', () => {
     fixture([line('Earlier public answer'), line('<private>Private latest answer</private>')], path => {
       expect(extractPriorMessages(path).assistantMessage).toBe('Earlier public answer');
     });
     fixture([line('<private>Private-only session</private>')], path => {
+      expect(extractPriorMessages(path).assistantMessage).toBe('');
+    });
+  });
+
+  it('skips the notices Claude Code writes itself, such as a reached usage limit', () => {
+    const notice = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, message: {
+      model: '<synthetic>', content: [{ type: 'text', text: "You've hit your limit · resets 3pm" }],
+    } });
+    fixture([line('The migration is done.'), notice], path => {
+      expect(extractPriorMessages(path).assistantMessage).toBe('The migration is done.');
+    });
+    fixture([notice], path => {
       expect(extractPriorMessages(path).assistantMessage).toBe('');
     });
   });

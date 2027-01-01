@@ -202,7 +202,7 @@ const groupId = (group: AgentGroupEntry) => group.kind === 'agent' ? group.entry
 /**
  * What tells an agent apart, on one line under its name (§13.2, R13.4): what it works in, the machine it ran on (and
  * how fresh that machine's copy is), and, where another agent would read the same (several sessions in one folder),
- * the start of its session, which the mapper sends only then (Agent.sessionShortId). A subagent shows its task instead
+ * its short session id, which the mapper sends only then (Agent.sessionShortId). A subagent shows its task instead
  * (SubagentTask, in its group).
  */
 function agentWhereWords(agent: WorkAgent, t: Translate): string {
@@ -352,7 +352,7 @@ function TeamMemberColumn({ column }: { column: TeamBoardMemberColumn }) {
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge variant="outline" data-team-project="" className="font-normal">{list.project}</Badge>
                 <Badge variant={list.closed ? 'secondary' : 'outline'} data-team-list-status="" className="font-normal">
-                  {list.closed ? t('Closed') : t('Open')}
+                  {list.closed ? t('Closed') : t('Still open')}
                 </Badge>
               </div>
               <p className="text-sm font-medium leading-snug [overflow-wrap:anywhere]">{list.name}</p>

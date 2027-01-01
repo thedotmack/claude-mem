@@ -8,6 +8,7 @@ import { workerHttpRequest } from '../../shared/worker-utils.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isPreToolGuardEnabled, PRE_TOOL_GUARD_MATCHER } from '../../shared/pre-tool-guard-hook-selection.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import type { ObservationRecord } from '../../types/database.js';
 import { logger } from '../../utils/logger.js';
 import { getProjectContextWithRoot } from '../../utils/project-name.js';
@@ -47,8 +48,10 @@ const guardIcons: Record<string, string> = { decision: '⚖️', security_alert:
 
 function guardLine({ id, type, title, subtitle, narrative }: ObservationRecord): string {
   const icon = guardIcons[type] ?? '⚠️';
-  const safeTitle = stripMemoryTags(title || 'Untitled').replace(/\s+/g, ' ').trim().slice(0, 160) || 'Untitled';
-  const detail = stripMemoryTags(subtitle || narrative || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const excerpt = (text: string, chars: number) =>
+    retainTextHeadTail(stripMemoryTags(text).replace(/\s+/g, ' ').trim(), chars, 0).head;
+  const safeTitle = excerpt(title || 'Untitled', 160) || 'Untitled';
+  const detail = excerpt(subtitle || narrative || '', 180);
   return `- #${id} ${icon} ${safeTitle}${detail ? ' — ' + detail : ''}`;
 }
 

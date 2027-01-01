@@ -11,6 +11,7 @@ import { DatabaseManager } from '../../DatabaseManager.js';
 import { SessionManager } from '../../SessionManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { isForeignBrowserRead, isOwnViewerOrigin } from './SettingsRoutes.js';
+import { createCachedUpdateChecker, type CachedUpdateChecker } from '../../../auto-update/manual-update-check.js';
 
 // Read on first request, not at import. Hook processes share this module but
 // never serve the viewer, so reading at import made every
@@ -215,14 +216,18 @@ const RESTART_PAGE_HTML = `<!doctype html>
 </html>`;
 
 export class ViewerRoutes extends BaseRouteHandler {
+  private readonly versionChecker: CachedUpdateChecker;
+
   constructor(
     private sseBroadcaster: SSEBroadcaster,
     private dbManager: DatabaseManager,
     private sessionManager: SessionManager,
     private getSyncStatus?: () => ViewerSyncStatus,
-    private publicViewerUrl = ''
+    private publicViewerUrl = '',
+    versionChecker?: CachedUpdateChecker,
   ) {
     super();
+    this.versionChecker = versionChecker ?? createCachedUpdateChecker();
   }
 
   setupRoutes(app: express.Application): void {
@@ -236,11 +241,27 @@ export class ViewerRoutes extends BaseRouteHandler {
     app.use(express.static(path.join(packageRoot, 'ui')));
 
     app.get('/health', this.handleHealth.bind(this));
+    app.get('/api/version/check', this.handleVersionCheck.bind(this));
     app.get('/', this.handleWorkViewUI.bind(this));
     app.get('/viewer', this.handleViewerUI.bind(this));
     app.get('/restart', this.handleRestartPage.bind(this));
     app.get('/stream', this.handleSSEStream.bind(this));
   }
+
+  private handleVersionCheck = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Version checks are only available to the viewer\'s own page' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const force = req.query.force === 'true';
+    const outcome = await this.versionChecker(force);
+    if (!outcome.ok) {
+      res.status(502).json({ error: outcome.error, currentVersion: outcome.currentVersion });
+      return;
+    }
+    res.json(outcome.result);
+  });
 
   private handleHealth = this.wrapHandler((req: Request, res: Response): void => {
     const activeSessions = this.sessionManager.getActiveSessionCount();

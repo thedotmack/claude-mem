@@ -11,6 +11,7 @@
  * backlog that spends later (docs/architecture/observer-lifecycle.md).
  */
 import { createHash } from 'node:crypto';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import type { ChatInfo } from './types.js';
 import type { BatcherAction, Conversation, WindowEntry } from './batcher.js';
 import { cleanMessageText, conversationPrompt, formatStamp, formatTranscript, participantLabels, type PeopleBook } from './transcript.js';
@@ -155,7 +156,7 @@ export class WorkerSink {
         return;
       }
       session.recap = `Latest messages in the iMessage ${chat.isGroup ? 'group chat' : 'conversation'} "${cleanMessageText(chat.displayName)}":\n`
-        + (transcript.length > RECAP_CHARS ? '...\n' + transcript.slice(-RECAP_CHARS) : transcript);
+        + (transcript.length > RECAP_CHARS ? '...\n' + retainTextHeadTail(transcript, 0, RECAP_CHARS).tail : transcript);
     } catch (error) {
       // No retry: the window is dropped and the gap is logged.
       this.skippedWindows += 1;
