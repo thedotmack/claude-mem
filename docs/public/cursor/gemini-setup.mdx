@@ -25,14 +25,13 @@ Pick **Cursor**, then pick **Gemini** as the memory provider and paste the key.
 
 ### Settings by hand (optional)
 
-```bash
-mkdir -p ~/.claude-mem
-cat > ~/.claude-mem/settings.json << 'EOF'
+Add or change these keys in `~/.claude-mem/settings.json`, and keep the rest of the file:
+
+```json
 {
   "CLAUDE_MEM_PROVIDER": "gemini",
   "CLAUDE_MEM_GEMINI_API_KEY": "YOUR_GEMINI_API_KEY"
 }
-EOF
 ```
 
 Then re-run `npx claude-mem install` so Cursor hooks and the worker are in place. Do not restart a healthy worker.

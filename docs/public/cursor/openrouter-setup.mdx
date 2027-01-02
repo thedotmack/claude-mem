@@ -29,17 +29,16 @@ Pick **Cursor**, then pick **your OpenRouter key** as the memory provider.
 
 ### Settings by hand (optional)
 
-```bash
-mkdir -p ~/.claude-mem
-cat > ~/.claude-mem/settings.json << 'EOF'
+Add or change these keys in `~/.claude-mem/settings.json`, and keep the rest of the file:
+
+```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
   "CLAUDE_MEM_OPENROUTER_API_KEY": "YOUR_OPENROUTER_API_KEY"
 }
-EOF
 ```
 
-Leave `CLAUDE_MEM_OPENROUTER_BASE_URL` unset for OpenRouter itself. Then re-run `npx claude-mem install` so Cursor hooks and the worker are in place. Do not restart a healthy worker.
+Leave `CLAUDE_MEM_OPENROUTER_BASE_URL` unset for OpenRouter itself. If you signed in to CMEM Pro earlier, set it to `""` and delete `CLAUDE_MEM_OPENROUTER_MODEL`, so your key goes to OpenRouter. Then re-run `npx claude-mem install` so Cursor hooks and the worker are in place. Do not restart a healthy worker.
 
 ## Restart Cursor
 
