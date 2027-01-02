@@ -144,6 +144,15 @@ describe('configureKimiMcp', () => {
     }
   });
 
+  test('uninstall removes the hooks when mcp.json is broken, and reports the failure', () => {
+    const home = makeScratchHome();
+    expect(installKimiHooks()).toBe(0);
+    writeFileSync(path.join(home, 'mcp.json'), '{');
+    expect(uninstallKimiHooks()).toBe(1);
+    expect(readFileSync(path.join(home, 'config.toml'), 'utf-8')).not.toContain('claude-mem');
+    expect(readFileSync(path.join(home, 'mcp.json'), 'utf-8')).toBe('{');
+  });
+
   test('uninstall removes only the mcp-search entry claude-mem wrote', () => {
     const home = makeScratchHome();
     writeFileSync(path.join(home, 'mcp.json'), JSON.stringify({ mcpServers: { context7: { url: 'https://mcp.context7.com/mcp' } } }, null, 2));

@@ -160,6 +160,9 @@ export function installMCode(dataDir: string = mcodeDataDir()): number {
 export function uninstallMCode(dataDir: string = mcodeDataDir()): number {
   const hooksPath = path.join(dataDir, 'hooks.json');
   const mcpPath = path.join(dataDir, 'mcp.json');
+  // A broken mcp.json must not leave the hooks capturing after the user asked
+  // to remove them, so carry on and report the failure in the exit code.
+  let exitCode = 0;
   try {
     const mcp = readJsonSafe<Record<string, any>>(mcpPath, {});
     if (mcp.mcpServers?.[MCP_SERVER_NAME]) {
@@ -167,17 +170,22 @@ export function uninstallMCode(dataDir: string = mcodeDataDir()): number {
       writeJsonFileAtomic(mcpPath, mcp);
       console.log(`  Removed claude-mem from ${mcpPath}`);
     }
+  } catch (error) {
+    console.error(`Failed to remove the MiniMax Code MCP server: ${(error as Error).message}`);
+    exitCode = 1;
+  }
+  try {
     const file = readHooksFile(hooksPath);
-    if (!file.hooks) return 0;
+    if (!file.hooks) return exitCode;
     const next = removeMCodeHooks(file.hooks);
-    if (JSON.stringify(next) === JSON.stringify(file.hooks)) return 0;
+    if (JSON.stringify(next) === JSON.stringify(file.hooks)) return exitCode;
     backupOnce(hooksPath);
     file.hooks = next;
     writeJsonFileAtomic(hooksPath, file);
     console.log(`  Removed claude-mem hooks from ${hooksPath}`);
-    return 0;
+    return exitCode;
   } catch (error) {
-    console.error(`Failed to uninstall MiniMax Code hooks + MCP: ${(error as Error).message}`);
+    console.error(`Failed to uninstall MiniMax Code hooks: ${(error as Error).message}`);
     return 1;
   }
 }
