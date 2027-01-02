@@ -6,7 +6,7 @@
 // log is never written, so an agent's own words stay what they were.
 //
 // The 10-minute My Work check runs labelOpenWorkState (auto-refresh-worker.mjs) when the install has Jev (the
-// CMEM Pro gateway or OpenRouter's Decisions API, request-judge.mjs). Each item version is asked once, at most one
+// CMEM Pro gateway, OpenRouter's Decisions API or TypeSafe's own API, request-judge.mjs). Each item version is asked once, at most one
 // call a second. A failure the item causes (a 400, a body over the limit, an answer that does not fit the question)
 // is recorded for that version and never sent again. A refusal or outage of the service (401, 402, 429, 5xx, no
 // connection) is not about the item and is never metered (claude-mem-pro docs/jev-decisions-gateway.md): it stops
@@ -63,8 +63,9 @@ const notesOf = (fields) => Object.fromEntries(Object.entries(fields).filter(([k
  * src/lib/jev/gateway.ts DECISIONS_PER_MINUTE) and the request and focus judges share that minute, so labeling
  * takes at most half: one call a second. Measured 2026-11-11: unpaced, 78 calls in 22 s drew a 429. */
 export const LABEL_CALL_INTERVAL_MS = 1000;
-/** jevClient's messages for a call the service refused or never answered: any status but 400, or no connection. */
-const SERVICE_FAILURE = /^(?:Jev|Drex) (?:answered (?!400\b)\d{3}\b|request failed: )/;
+/** jevClient's messages for a call the service refused or never answered: any status but 400, or no connection.
+ * A 400 for an unknown model (TypeSafe's answer once a pinned release is retired) is about the request's model, not the item. */
+const SERVICE_FAILURE = /^(?:Jev|Drex) (?:answered (?!400\b)\d{3}\b|answered 400: .*"Unknown model: |request failed: )/;
 
 /** Open agent-written work-state items as My Work lists them: tasks, and each list's own state when it has any.
  * System lists (owner goals, My Rules, My Focus, agent lifecycle, top of mind) are not agent work notes. `labelKey` names the

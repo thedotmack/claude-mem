@@ -88,7 +88,7 @@ async function main(database, { databasePath, dataDir, settings, dryRun }) {
   }
   if (dryRun) { console.log('\nDry run: Jev was not asked.'); return; }
   const client = decisionClientFromSettings(settings);
-  if (!client) throw new Error('This install has no decision client (Jev on the CMEM Pro gateway or OpenRouter with a key, or Drex when selected with a key); nothing can be asked.');
+  if (!client) throw new Error('This install has no decision client (Jev on the CMEM Pro gateway or OpenRouter with a key, or Jev on TypeSafe's own API or Drex when selected with a key); nothing can be asked.');
   const ledger = readLedger(join(dataDir, 'work-view'));
   const titles = new Map(Object.values(ledger.groups.groups).map((group) => [group.anchor, group.title]));
   const anchors = [...new Set(asked.map((pair) => pair.anchor))];

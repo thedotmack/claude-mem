@@ -74,8 +74,8 @@ export async function askFocusArea(client, request, areas) {
 export const decisionFocusJudge = (client) => ({ name: client.name ?? 'jev', pick: (request, areas) => askFocusArea(client, request, areas) });
 export const jevFocusJudge = decisionFocusJudge;
 
-/** The focus judge this install can use (Jev on a CMEM Pro or OpenRouter install, or Drex when selected), or null:
- * the agent places alone. */
+/** The focus judge this install can use (Jev on a CMEM Pro or OpenRouter install, or Drex or Jev on TypeSafe's own
+ * API when selected), or null: the agent places alone. */
 export function configuredFocusJudge(settingsPath = USER_SETTINGS_PATH) {
   const client = configuredDecisionClient(settingsPath);
   return client ? decisionFocusJudge(client) : null;

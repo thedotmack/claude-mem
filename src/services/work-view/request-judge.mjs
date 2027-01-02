@@ -6,7 +6,9 @@
 // to the same work-state list, or recorded the same request_id, as a member of one open request.
 // `jev` is Typesafe's Jev, reached through the CMEM Pro decisions gateway with the key and base
 // URL the worker already has, or on a bring-your-own-key install through OpenRouter's Decisions
-// API; any other provider has no Jev judge and the conversation is handled as before. `drex` is
+// API; any other provider has no Jev judge and the conversation is handled as before, unless
+// CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER=typesafe sends Jev's questions to TypeSafe's own API with a
+// TypeSafe key, whatever the observer provider. `drex` is
 // Nace's Drex, chosen with CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER=drex and a Drex key: it takes the
 // same questions on its own endpoint, whatever the observer provider. The judge gets one
 // choice question over the root's open requests plus "none", then one calibrated yes/no check on
@@ -61,6 +63,11 @@ const DECISION_TIMEOUT_MS = 60_000;
  * and ignores a client model; a bring-your-own-key install names it itself. */
 export const JEV_MODEL = 'typesafe/jev-1.14';
 export const OPENROUTER_DECISIONS_URL = 'https://openrouter.ai/api/alpha/decisions';
+/** TypeSafe's own API (docs.typesafe.ai) takes the same `{ model, state, questions }` body on `/systemone`. The
+ * model is TypeSafe's own id for Jev 1.14, the version the thresholds were measured on, pinned because the
+ * `jev-latest` alias moves. */
+export const TYPESAFE_BASE_URL = 'https://api.typesafe.ai/v1';
+export const TYPESAFE_JEV_MODEL = 'jev-1.14.0';
 /** Drex (Nace, console.nace.ai) takes the same `{ model, state, questions }` body on `/systemone` and answers
  * the same `choice` and `noul` shapes. `drex-latest` follows Nace's current release; a pinned id holds one. */
 export const DREX_BASE_URL = 'https://console.nace.ai/v1';
@@ -246,6 +253,16 @@ export function jevClientFromSettings(settings, { credential = (name) => getCred
   return key ? jevClient({ url: OPENROUTER_DECISIONS_URL, apiKey: key, model: JEV_MODEL, fetchImpl }) : null;
 }
 
+/** Jev on TypeSafe's own API, from settings (CLAUDE_MEM_TYPESAFE_API_KEY, from settings.json or the worker
+ * environment); no key, or a key that belongs to another gateway: no client. It does not depend on the observer
+ * provider. */
+export function typesafeJevClientFromSettings(settings, { fetchImpl } = {}) {
+  const apiKey = String(settings?.CLAUDE_MEM_TYPESAFE_API_KEY ?? '').trim();
+  const baseUrl = String(settings?.CLAUDE_MEM_TYPESAFE_BASE_URL ?? '').trim() || TYPESAFE_BASE_URL;
+  const url = `${baseUrl.replace(/\/+$/, '')}/systemone`;
+  return apiKey && isKeyAllowedForEndpoint(url, apiKey) ? jevClient({ url, apiKey, model: TYPESAFE_JEV_MODEL, fetchImpl }) : null;
+}
+
 /** The Drex client from settings (CLAUDE_MEM_DREX_API_KEY, from settings.json or the worker environment); no key,
  * no client. It does not depend on the observer provider. */
 export function drexClientFromSettings(settings, { fetchImpl } = {}) {
@@ -257,10 +274,12 @@ export function drexClientFromSettings(settings, { fetchImpl } = {}) {
 }
 
 /** The decision client My Work's judges and labels use. CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER `drex` selects
- * Drex; empty (the default) keeps Jev on a CMEM Pro or OpenRouter install, as before. Null: no decision model. */
+ * Drex and `typesafe` Jev on TypeSafe's own API; empty (the default) keeps Jev on a CMEM Pro or OpenRouter install,
+ * as before. Null: no decision model. */
 export function decisionClientFromSettings(settings, options = {}) {
   const provider = String(settings?.CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER ?? '').trim().toLowerCase();
   if (provider === 'drex') return drexClientFromSettings(settings, options);
+  if (provider === 'typesafe') return typesafeJevClientFromSettings(settings, options);
   return jevClientFromSettings(settings, options);
 }
 

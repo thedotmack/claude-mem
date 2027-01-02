@@ -126,6 +126,12 @@ describe('Jev work-state labels', () => {
       const drexLimited = fakeJev(() => new Error('Drex answered 429 rate_limited: Too many requests'));
       expect(await labelOpenWorkState({ dir, database: db, client: drexLimited.client, now: () => NOW, wait: async () => {} })).toMatchObject({ labeled: 0, notReached: 1, failed: null, serviceFailure: expect.stringContaining('Drex answered 429') });
       expect(readWorkStateLabels(dir).failures[outage]).toBeUndefined();
+      // TypeSafe's 400 for a model it no longer serves is not the item's fault; any other 400 is.
+      const typesafe400 = (type: string, message: string) => fakeJev(() => new Error(`Jev answered 400: ${JSON.stringify({ detail: { error_type: type, message } })}`)).client;
+      expect(await labelOpenWorkState({ dir, database: db, client: typesafe400('api_usage_error', 'Unknown model: jev-1.14.0'), now: () => NOW, wait: async () => {} })).toMatchObject({ labeled: 0, notReached: 1, failed: null, serviceFailure: expect.stringContaining('Unknown model') });
+      expect(readWorkStateLabels(dir).failures[outage]).toBeUndefined();
+      expect(await labelOpenWorkState({ dir, database: db, client: typesafe400('max_tokens_exceeded', 'The request is too long'), now: () => NOW, wait: async () => {} })).toMatchObject({ serviceFailure: null });
+      expect(readWorkStateLabels(dir).failures[outage]).toBeDefined();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
