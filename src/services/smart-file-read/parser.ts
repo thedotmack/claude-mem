@@ -2723,13 +2723,15 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
 
   // `Store.reset` for what the outline lists as `app::db.Store.reset`: an owner is
   // often named without the namespace or module around it. A CSS name starts with
-  // a dot of its own, and a Markdown heading has no owner.
+  // a dot of its own, and a Markdown heading has no owner. Quotes do not count either:
+  // `users` finds MySQL's `` `users` ``, and `user.created` the key `'user.created'`.
   const findNestedOwner = (symbols: CodeSymbol[], parent?: string): CodeSymbol | null => {
     if (["css", "scss", "markdown"].includes(file.language)) return null;
-    const suffix = `.${symbolName.replaceAll("::", ".")}`;
+    const comparable = (name: string) => `.${name.replaceAll("::", ".").replace(/['"`]/g, "")}`;
+    const suffix = comparable(symbolName);
     for (const sym of symbols) {
       const names = [sym.name, sym.shortName ?? sym.name].map(name => qualifySymbolName(name, parent, file.language, sym.kind));
-      if (names.some(name => name.replaceAll("::", ".").endsWith(suffix))) return sym;
+      if (names.some(name => comparable(name).endsWith(suffix))) return sym;
       const found = sym.children && findNestedOwner(sym.children, names[0]);
       if (found) return found;
     }
