@@ -22,6 +22,7 @@ import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../s
 import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { asMs } from '../telemetry/common.js';
 import { applyDecisions, groupIdFor, groupingInput, LEDGER_DIR, placeholderTitleFromAsk, readCandidates, readHashOf, readLedger, writeJsonAtomic } from './request-groups.mjs';
 
 const DAY_MS = 86400000;
@@ -107,7 +108,7 @@ export function contextReader(database) {
     const memories = [...new Set(rows.map((row) => row.memory_session_id).filter(Boolean))];
     const marks = (values) => values.map(() => '?').join(',');
     const prompts = ids.length ? database.prepare(`SELECT prompt_text FROM user_prompts WHERE session_db_id IN (${marks(ids)}) ORDER BY session_db_id, prompt_number, id LIMIT ${CONTEXT_PROMPTS}`).all(...ids) : [];
-    const recorded = memories.length ? database.prepare(`SELECT title FROM observations WHERE memory_session_id IN (${marks(memories)}) AND title IS NOT NULL ORDER BY created_at_epoch, id LIMIT ${CONTEXT_RECORDED_TITLES}`).all(...memories) : [];
+    const recorded = memories.length ? database.prepare(`SELECT title FROM observations WHERE memory_session_id IN (${marks(memories)}) AND title IS NOT NULL ORDER BY ${asMs('created_at_epoch')}, id LIMIT ${CONTEXT_RECORDED_TITLES}`).all(...memories) : [];
     const context = {
       worktree: typeof project === 'string' ? project : null,
       started: typeof startedAt === 'string' ? startedAt.slice(0, 16) : null,
