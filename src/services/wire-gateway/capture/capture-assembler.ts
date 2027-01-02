@@ -32,6 +32,7 @@ import type { WireIdentity } from '../identity/resolve-identity.js';
 import { INTERRUPT_MARKER_PREFIX, isCompactionSummaryText, userWordsInMessage } from '../identity/user-words.js';
 import { latestUserTurnStartIndex, startsUserTurn } from '../identity/turn-start.js';
 import type { WireSessionStale, WireTurnEnd } from '../identity/turn-tracker.js';
+import { CAPTURE_TOOL_NAMES } from '../../../shared/capture-tool-names.js';
 import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
 import { logger } from '../../../utils/logger.js';
 import { stripEditorContext } from '../../../utils/tag-stripping.js';
@@ -217,6 +218,27 @@ function toolInputOf(argsText: string): unknown {
   }
 }
 
+/** Built-in tools an agent names its own way: OpenCode, Pi and Crush (lowercase), Cline, Factory Droid. */
+const WIRE_TOOL_NAMES: ReadonlyMap<string, string> = new Map([
+  ...CAPTURE_TOOL_NAMES, ['view', 'Read'], ['editor', 'Edit'], ['run_commands', 'Bash'], ['Create', 'Write'], ['Execute', 'Bash'],
+]);
+
+/**
+ * A tool run as the host hooks report it. The worker's skip patterns, credential
+ * redaction and file evidence look for Claude Code's tool and field names.
+ */
+function capturedTool(name: string, argsText: string): { toolName: string; nativeToolName?: string; toolInput: unknown } {
+  const toolInput = toolInputOf(argsText);
+  const toolName = WIRE_TOOL_NAMES.get(name);
+  if (!toolName || !toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) return { toolName: name, toolInput };
+  const input = toolInput as Record<string, unknown>;
+  // Cline runs several commands in one call.
+  const command = name === 'run_commands' && Array.isArray(input.commands) && input.commands.every(item => typeof item === 'string')
+    ? { command: input.commands.join('\n') } : {};
+  const filePath = toolName === 'Read' && input.file_path === undefined && typeof input.path === 'string' ? { file_path: input.path } : {};
+  return { toolName, nativeToolName: name, toolInput: { ...input, ...command, ...filePath } };
+}
+
 function rememberBounded<T>(set: Set<T>, value: T, cap: number): void {
   set.add(value);
   if (set.size > cap) set.delete(set.values().next().value as T);
@@ -319,8 +341,7 @@ export class WireCaptureAssembler {
     this.eventSink.emit('observation', {
       contentSessionId,
       platformSource: identity.agentId,
-      toolName: run.toolName,
-      toolInput: toolInputOf(run.argsText),
+      ...capturedTool(run.toolName, run.argsText),
       toolResponse: run.resultText,
       toolUseId,
       ...(identity.kind === 'subagent' && identity.subagent ? { agentId: identity.subagent, agentType: 'subagent' } : {}),
@@ -483,8 +504,7 @@ export class WireCaptureAssembler {
       this.eventSink.emit('observation', {
         contentSessionId,
         platformSource: identity.agentId,
-        toolName,
-        toolInput: toolInputOf(argsText),
+        ...capturedTool(toolName, argsText),
         toolResponse: resultText,
         toolUseId,
         ...(identity.kind === 'subagent' && identity.subagent ? { agentId: identity.subagent, agentType: 'subagent' } : {}),

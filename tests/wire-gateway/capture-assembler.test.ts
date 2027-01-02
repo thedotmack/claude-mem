@@ -1,3 +1,5 @@
+import { extractObservationFileEvidence } from '../../src/services/worker/agents/ResponseProcessor.js';
+import { shellCommandOf } from '../../src/shared/shell-command-skip.js';
 import { describe, expect, it } from 'bun:test';
 import type { HookSpoolKind, HookSpoolPayloadByKind } from '../../src/shared/hook-spool.js';
 import { WireCaptureAssembler } from '../../src/services/wire-gateway/capture/capture-assembler.js';
@@ -268,6 +270,34 @@ describe('WireCaptureAssembler', () => {
       { agentId: 'opencode' }, { text: 'Sunny.' }, '/v1/responses');
     const observation = sink.events.find(event => event.kind === 'observation');
     expect(observation?.payload).toMatchObject({ toolName: 'get_weather', toolInput: { city: 'Boston' }, toolResponse: 'sunny', toolUseId: 'call_w' });
+  });
+
+  // Tool names and fields from the agents' own sources: Pi, Crush, Cline (tools/schemas.ts), Factory Droid (hooks reference).
+  it('reports each agent\'s shell and file tools under the names the worker knows', () => {
+    const captured = (name: string, input: unknown) => {
+      const sink = recordingSink();
+      feed(new WireCaptureAssembler({ eventSink: sink }), 'anthropic', { model: 'm', messages: [
+        { role: 'user', content: 'do it' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name, input }] },
+        { role: 'user', content: [toolResult('toolu_1', 'ok')] },
+      ] }, { agentId: 'pi' });
+      const payload = sink.events.find(event => event.kind === 'observation')!.payload as any;
+      const files = extractObservationFileEvidence([{
+        type: 'observation', tool_name: payload.toolName, tool_input: payload.toolInput, tool_response: payload.toolResponse,
+      }]);
+      return { command: shellCommandOf(payload.toolName, payload.toolInput), read: files.files_read, modified: files.files_modified };
+    };
+    const shell = { command: 'gh auth token', read: [], modified: [] };
+    expect(captured('bash', { command: 'gh auth token' })).toEqual(shell);
+    expect(captured('Execute', { command: 'gh auth token' })).toEqual(shell);
+    expect(captured('run_commands', { commands: ['gh auth token'] })).toEqual(shell);
+    const read = { command: '', read: ['/repo/a.ts'], modified: [] };
+    expect(captured('read', { path: '/repo/a.ts' })).toEqual(read);
+    expect(captured('view', { file_path: '/repo/a.ts' })).toEqual(read);
+    const modified = { command: '', read: [], modified: ['/repo/a.ts'] };
+    expect(captured('write', { path: '/repo/a.ts', content: 'x' })).toEqual(modified);
+    expect(captured('Create', { file_path: '/repo/a.ts', content: 'x' })).toEqual(modified);
+    expect(captured('editor', { path: '/repo/a.ts', old_text: 'a', new_text: 'b' })).toEqual(modified);
   });
 
   it('turn ends summarize with the last reply text; a stale session ends and is forgotten', () => {
