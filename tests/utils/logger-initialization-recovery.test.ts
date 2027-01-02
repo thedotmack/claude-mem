@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,6 +8,32 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // A separate real Bun process gives each case its own logger singleton and
 // frozen data-directory settings. Directory failures and repairs use real FS.
 const loggerUrl = pathToFileURL(fileURLToPath(new URL('../../src/utils/logger.ts', import.meta.url))).href;
+
+it.each([
+  ['DEBUG', 'INFO', ['debug line', 'info line']],
+  ['ERROR', 'DEBUG', []],
+  [undefined, 'DEBUG', ['debug line', 'info line']],
+])('writes at CLAUDE_MEM_LOG_LEVEL=%p from the environment over %p in settings.json', (environment, saved, expected) => {
+  const root = mkdtempSync(join(tmpdir(), 'claude-mem-logger-level-'));
+  try {
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ CLAUDE_MEM_LOG_LEVEL: saved }));
+    const child = spawnSync(process.execPath, ['-e', `
+      const { logger } = await import(${JSON.stringify(loggerUrl)});
+      logger.debug('SYSTEM', 'debug line');
+      logger.info('SYSTEM', 'info line');
+    `], {
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: root, CLAUDE_MEM_LOG_LEVEL: environment },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(child.status, child.stderr).toBe(0);
+    const logs = join(root, 'logs');
+    const text = existsSync(logs) ? readdirSync(logs).map(file => readFileSync(join(logs, file), 'utf8')).join('') : '';
+    expect(['debug line', 'info line'].filter(line => text.includes(line))).toEqual(expected);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function runLogger(mode: 'repaired' | 'happy' | 'persistent') {
   const root = mkdtempSync(join(tmpdir(), 'claude-mem-logger-recovery-'));
