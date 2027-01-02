@@ -149,6 +149,7 @@ endpoint or model you pinned yourself.
 | `voight` | `https://gateway.voight.xyz/v1` | yes |
 | `haryai` | `https://api.haryai.com/v1` | yes |
 | `builditomi` | `https://api.builditomi.com/v1` | yes |
+| `saetta-ai` | `https://saettaai.com/api/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `wafer` | `https://pass.wafer.ai/v1` | yes |
@@ -1263,6 +1264,37 @@ counts, time, model name and account are kept for billing.
 
 The preset sends `reasoning_effort: "none"`, which both models accept. The Arka
 docs say replies start sooner this way, but follow instructions less closely.
+
+## Saetta AI
+
+[Saetta AI](https://saettaai.com) serves one model, Saetta Arc, at
+`https://saettaai.com/api/v1`. Its id is `saetta-ai` (the preset's default), and
+`GET https://saettaai.com/api/v1/models` lists it and needs the key. Keys come
+with the [paid plans](https://saettaai.com/plans.html), from US$15 a month, and
+are for your own work. Observer requests count toward the plan's weekly usage.
+Create a key on the [account page](https://saettaai.com/account?tab=keys); setup
+notes are in [the API docs](https://saettaai.com/ai-docs.html).
+
+Saetta AI is operated by an Australian business, and its
+[terms](https://saettaai.com/terms.html) are governed by the laws of Australia.
+Observer inputs can include code and tool output. They go to servers that Saetta
+AI rents in the European Union. Its
+[privacy policy](https://saettaai.com/privacy.html) says the text
+of API requests and replies is not saved in its databases or logs, is not used
+for training and is not passed to other AI companies, and that counts, such as
+the number of requests, are kept for 30 days.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "saetta-ai",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Saetta AI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "saetta-ai"
+}
+```
+
+The preset sends `reasoning_effort: "none"`, which selects the model's quickest
+level.
 
 ## Cheaper Inference
 
