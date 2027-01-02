@@ -138,6 +138,13 @@ describe('memory board i18n', () => {
     }
   });
 
+  it('counts one item of a session in the singular', () => {
+    const items = (locale: 'en' | 'fr' | 'pt-BR') => [0, 1, 2].map(getStrings(locale).sessionItems);
+    expect(items('en')).toEqual(['0 items', '1 item', '2 items']);
+    expect(items('fr')).toEqual(['0 élément', '1 élément', '2 éléments']);
+    expect(items('pt-BR')).toEqual(['0 itens', '1 item', '2 itens']);
+  });
+
   it('follows the Japanese UI glossary (uses 記憶 rather than メモリ and avoids 注入)', () => {
     const ja = getStrings('ja');
     expect(ja.languageLabel).toBe('言語');
