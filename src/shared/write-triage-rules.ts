@@ -241,6 +241,15 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'ansible-playbook':
+      // --check, --syntax-check and the list flags only read; a real run
+      // changes whatever the playbook manages.
+      return !args.some(arg => /^(?:--check|-C|--syntax-check|--list-tasks|--list-hosts|--list-tags|--help|--version)$/.test(arg));
+    case 'puppet':
+      return (args[0] === 'apply' && !args.some(arg => /^(?:--noop|--help|--version)$/.test(arg))) || args[0] === 'agent';
+    case 'salt':
+    case 'salt-call':
+      return args.some(arg => /^state\./.test(arg) && !args.some(a => /^test=true/.test(a)));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
