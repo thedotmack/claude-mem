@@ -431,7 +431,9 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // to follow, so a Google key ending in `-` was not redacted at all and the
   // others left their final `-` in the stored text. `(?!\w)` is the same
   // "the token ends here" check without that gap.
-  { name: 'openai_key',      regex: /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}(?!\w)/g },
+  // Lowercase words alone are a CSS class, not a key: scikit-learn and SpinKit
+  // name theirs `sk-toggleable__label-arrow`, `sk-fading-circle-container`.
+  { name: 'openai_key',      regex: /\bsk-(?!ant-)(?![a-z]+(?:[-_]+[a-z]+)+(?![\w-]))[A-Za-z0-9_-]{20,}(?!\w)/g },
   // Resend API keys (`re_` + 8 base58 characters + `_` + 24, the format
   // TruffleHog's resend detector matches), which RESEND_API_KEY lines,
   // `resend … --api-key` commands, `new Resend('…')` calls and
@@ -1494,7 +1496,7 @@ interface PatternSecretDetector {
 }
 
 const PATTERN_SECRET_DETECTORS: PatternSecretDetector[] = [
-  { kind: 'API_KEY', pattern: /sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, markers: ['sk-'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'API_KEY', pattern: /sk-(?![a-z]+(?:[-_]+[a-z]+)+(?![\w-]))(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, markers: ['sk-'], boundCharacters: TOKEN_CHARACTERS },
   // a gateway's or a relay's own: oc_sk_…, or_sk_…
   { kind: 'API_KEY', pattern: /[a-z]{2,4}_sk_[A-Za-z0-9_-]{20,}/g, markers: ['_sk_'], boundCharacters: TOKEN_CHARACTERS, isValue: isSecretLookingValue },
   { kind: 'API_KEY', pattern: /(?:ghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})/g, markers: ['gh', 'github_pat_', 'glpat-'], boundCharacters: TOKEN_CHARACTERS },
