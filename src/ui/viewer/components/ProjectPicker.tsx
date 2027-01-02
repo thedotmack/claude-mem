@@ -133,7 +133,7 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
         <p className="project-picker-count" aria-live="polite">
           {query
             ? interpolate(t('{count} of {total} projects match'), { count: formatCount(matches.length), total: formatCount(projects.length) })
-            : interpolate(t('{count} projects'), { count: formatCount(projects.length) })}
+            : interpolate(t(projects.length === 1 ? '{count} project' : '{count} projects'), { count: formatCount(projects.length) })}
         </p>
         <ul ref={listRef} role="listbox" id={listId} aria-label={t('Projects')} className="project-picker-list">
           {options.map((project, index) => (

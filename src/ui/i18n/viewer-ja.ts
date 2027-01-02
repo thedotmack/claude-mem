@@ -207,6 +207,7 @@ export const viewerJa: Record<string, string> = {
   'Project': 'プロジェクト',
   'Projects': 'プロジェクト',
   '{count} of {total} projects match': '{total}件のプロジェクトのうち{count}件が一致',
+  '{count} project': 'プロジェクト{count}件',
   '{count} projects': 'プロジェクト{count}件',
   'Earlier times': 'それ以前',
   '{count} times in a row': '{count}回連続',

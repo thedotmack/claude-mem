@@ -1,6 +1,7 @@
 import { describe, expect, it, jest } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ProjectPicker } from '../../src/ui/viewer/components/ProjectPicker';
 import { ShortTime } from '../../src/ui/viewer/components/ShortTime';
 import { GITHUB_STARS_TIMEOUT_MS, readStarCount } from '../../src/ui/viewer/hooks/useGitHubStars';
 import { SessionDetailPage } from '../../src/ui/viewer/components/SessionDetailPage';
@@ -16,6 +17,15 @@ describe('a time stamp that is not a time', () => {
       expect(html).not.toContain('<time');
     }
     expect(renderToStaticMarkup(<ShortTime epoch={Date.UTC(2026, 10, 15, 18, 7)} />)).toContain('dateTime="2026-11-15T18:07:00.000Z"');
+  });
+});
+
+describe('the project picker', () => {
+  it('counts one project in the singular', () => {
+    const countLine = (projects: string[]) =>
+      renderToStaticMarkup(<ProjectPicker projects={projects} value="" onChange={() => {}} />).match(/project-picker-count"[^>]*>([^<]*)</)![1];
+    expect(countLine(['my-app'])).toBe('1 project');
+    expect(countLine(['my-app', 'api'])).toBe('2 projects');
   });
 });
 

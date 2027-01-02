@@ -207,6 +207,7 @@ export const viewerFr: Record<string, string> = {
   'Project': 'Projet',
   'Projects': 'Projets',
   '{count} of {total} projects match': '{count} projets sur {total} correspondent',
+  '{count} project': '{count} projet',
   '{count} projects': '{count} projets',
   'Earlier times': 'Fois précédentes',
   '{count} times in a row': '{count} fois de suite',

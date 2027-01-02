@@ -208,6 +208,7 @@ export const viewerZh: Record<string, string> = {
   'Project': '项目',
   'Projects': '项目列表',
   '{count} of {total} projects match': '{total} 个项目中有 {count} 个匹配',
+  '{count} project': '{count} 个项目',
   '{count} projects': '{count} 个项目',
   'Earlier times': '之前的几次',
   '{count} times in a row': '连续 {count} 次',
