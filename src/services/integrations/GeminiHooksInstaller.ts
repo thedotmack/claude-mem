@@ -141,11 +141,12 @@ export function manageGeminiHooks(
  * The `npx claude-mem uninstall` step. Uninstall runs it for everyone, including
  * people who never ran `gemini install`, so settings.json is rewritten only when
  * it holds a hook claude-mem wrote. Returns 1 without touching the file when it
- * holds none, and otherwise what `gemini uninstall` returns.
+ * holds none, and throws when its hooks could not be removed.
  */
 export function uninstallGeminiHooks(file = geminiSettingsPath()): number {
   if (countHooks(readSettings(file).hooks, isClaudeMemHook) === 0) return 1;
-  return manageGeminiHooks('uninstall', file);
+  if (manageGeminiHooks('uninstall', file) !== 0) throw new Error(`could not remove the hooks in ${file}`);
+  return 0;
 }
 
 export async function handleGeminiCommand(action: string | undefined): Promise<number> {
