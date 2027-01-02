@@ -31,6 +31,35 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees npm registry and manifest writes', () => {
+    for (const command of [
+      'npm version 1.2.3',
+      'npm deprecate acme@1.0 "broken"',
+      'npm unpublish acme@1.0.0',
+      'npm dist-tag add acme@1.0 latest',
+      'npm owner add user acme',
+      'npm token create --read-only',
+      'npm pkg set name=acme',
+      'npm pkg delete scripts.prepare',
+      'pnpm version 2.0.0',
+      'npm publish',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'npm version',
+      'pnpm version',
+      'npm dist-tag ls acme',
+      'npm owner ls acme',
+      'npm token list',
+      'npm pkg get name',
+      'npm ls acme',
+      'npm view acme version',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },

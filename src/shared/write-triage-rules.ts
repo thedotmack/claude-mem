@@ -174,6 +174,28 @@ function mutatingGh(args: string[]): boolean {
     && /^(?:create|edit|merge|close|reopen|comment|delete|ready|checkout|review|upload|set|clone|fork|sync|rename)$/.test(words[1]);
 }
 
+// Registry and manifest operations of the npm-family CLIs that rewrite a
+// package.json or change the published package. `dist-tag`, `owner`, `token`
+// and `pkg` have list/get forms that stay reads, and a bare `npm version`
+// only prints the current version.
+const NPM_PACKAGE_WRITES = new Set(['deprecate', 'unpublish', 'version', 'dist-tag', 'owner', 'token', 'pkg']);
+
+function mutatingPackageManager(exe: string, args: string[]): boolean {
+  if (exe === 'yarn' && args.length === 0) return true;
+  if (exe === 'go' && args[0] === 'mod' && args[1] === 'tidy') return true;
+  if ((exe === 'npm' || exe === 'pnpm') && NPM_PACKAGE_WRITES.has(args[0] ?? '')) {
+    switch (args[0]) {
+      case 'dist-tag': case 'owner': return args[1] !== 'ls' && args[1] !== 'list';
+      case 'token': return args[1] !== 'list';
+      case 'pkg': return args[1] !== 'get';
+      case 'version': return args.length > 1;
+      default: return true;
+    }
+  }
+  if (exe === 'yarn' && args[0] === 'version') return args.length > 1;
+  return args.some(arg => PACKAGE_WRITES.has(arg));
+}
+
 function mutatingFind(args: string[], depth: number): boolean {
   if (args.includes('-delete')) return true;
   for (let i = 0; i < args.length; i++) {
@@ -207,11 +229,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
   const exe = rawExe.toLowerCase();
   const args = words.slice(i + 1);
   if (FILE_WRITES.has(exe)) return true;
-  if (PACKAGE_MANAGERS.has(exe)) {
-    if (exe === 'yarn' && args.length === 0) return true;
-    if (exe === 'go' && args[0] === 'mod' && args[1] === 'tidy') return true;
-    return args.some(arg => PACKAGE_WRITES.has(arg));
-  }
+  if (PACKAGE_MANAGERS.has(exe)) return mutatingPackageManager(exe, args);
   switch (exe) {
     case 'xargs': {
       const next = skipFlaggedWrapper(args, 0, /^-[nLPIEdas]|^--(?:max-args|max-lines|max-procs|replace|eof|delimiter|arg-file|max-chars)$/);
