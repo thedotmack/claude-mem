@@ -241,6 +241,15 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'mvn':
+      // deploy/install publish artifacts; versions:set and the release
+      // plugin rewrite poms. compile/test/package only build.
+      return args.some(arg => /^(?:deploy|install)(?:$|:)/.test(arg) || /^(?:versions:set|release:(?:prepare|perform))/.test(arg));
+    case 'gradle':
+    case 'gradlew':
+      return args.some(arg => /^publish/.test(arg) || /^install/.test(arg));
+    case 'sbt':
+      return args.some(arg => /^publish/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
