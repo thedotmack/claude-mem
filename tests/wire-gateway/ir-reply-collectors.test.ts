@@ -230,6 +230,18 @@ describe('wire IR reply collectors: edge cases', () => {
     expect(reply.usage).toMatchObject({ inputTokens: 10, outputTokens: 2 });
   });
 
+  it('Chat: a refusal is the reply\'s text, streamed or whole, as it is for Responses', () => {
+    const chunks = [
+      { model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content: null, refusal: 'I can\'t ' } }] },
+      { choices: [{ index: 0, delta: { refusal: 'help with that.' } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    ];
+    const stream = chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
+    expect(expectSameAtEverySplit('openai-chat', SSE, encoder.encode(stream))).toMatchObject({ text: 'I can\'t help with that.', endedCleanly: true });
+    const whole = { model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: null, refusal: 'I can\'t help with that.' }, finish_reason: 'stop' }] };
+    expect(collectWhole('openai-chat', JSON_TYPE, encoder.encode(JSON.stringify(whole))).text).toBe('I can\'t help with that.');
+  });
+
   it('an error body (HTTP 4xx in the vendor\'s shape) is recorded as the error', () => {
     const body = encoder.encode('{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}');
     expect(collectWhole('anthropic', JSON_TYPE, body)).toMatchObject({ error: 'bad', endedCleanly: false });
