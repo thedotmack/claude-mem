@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { basename, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
 const installer = fileURLToPath(new URL('../../src/services/integrations/CursorHooksInstaller.ts', import.meta.url));
@@ -63,6 +63,32 @@ describe('Cursor project recall command', () => {
     expect(run('install').code).toBe(0);
     expect(run('uninstall').code).toBe(0);
     expect(existsSync(rule)).toBe(false);
+  });
+
+  it('does not bring a moved checkout back when its project gets a new summary', async () => {
+    const project = basename(checkout);
+    expect(run('install').code).toBe(0);
+    const old = checkout;
+    checkout = join(root, 'moved', project);
+    mkdirSync(dirname(checkout));
+    renameSync(old, checkout);
+
+    const worker = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('timeline') });
+    try {
+      const refresh = Bun.spawn([
+        process.execPath, '-e',
+        `const { updateCursorContextForProject } = await import(${JSON.stringify(installer)}); await updateCursorContextForProject(${JSON.stringify(project)});`,
+      ], {
+        cwd: checkout,
+        env: { ...process.env, HOME: root, CLAUDE_MEM_DATA_DIR: join(root, 'worker'), CLAUDE_MEM_WORKER_URL: worker.url.origin },
+      });
+      expect(await refresh.exited).toBe(0);
+    } finally {
+      await worker.stop(true);
+    }
+
+    expect(existsSync(old)).toBe(false);
+    expect(run('install').code).toBe(0);
   });
 
   it('reports mixed-scope capture without modifying either hook file', () => {
