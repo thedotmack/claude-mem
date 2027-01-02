@@ -296,3 +296,19 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('JVM build and publish writes', () => {
+  it.each([
+    'mvn deploy', 'mvn clean deploy', 'mvn install', 'gradle publish', 'gradle publishToMavenLocal',
+    './gradlew publish', 'gradle installDist', 'sbt publish', 'sbt publishLocal', 'mvn versions:set -DnewVersion=2.0',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'mvn test', 'mvn clean package', 'gradle build', 'gradle test', 'gradle tasks',
+    'sbt compile', 'sbt test', 'mvn -v', 'gradle --version',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
