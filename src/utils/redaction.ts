@@ -475,6 +475,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
   // `=` next to an `EAAA…` run means it is part of a longer base64 text.
   { name: 'square_token',    regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
+  // Meta (Facebook, Instagram, WhatsApp) Graph API access tokens: opaque base62
+  // strings that start `EAA`, as in `Authorization: Bearer EAAJBsbCmS…` and
+  // `access_token=EAAG…` query strings. They are neither JWTs nor hex, so the
+  // generic shapes pass them, and a leaked token acts on the account until it
+  // expires. The 40-character floor keeps ordinary words from matching.
+  { name: 'meta_access_token', regex: /(?<![+/])\bEAA[A-Za-z0-9_-]{40,}(?![\w+/=-])/g },
   { name: 'google_api_key',  regex: /\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.Ab[0-9A-Za-z_-]{40,})(?!\w)/g },
   // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
   // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
