@@ -241,6 +241,13 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'crontab': {
+      // -u takes a user; -l (with or without -u) lists, help flags read;
+      // a file operand, -e, -r or the stdin operand `-` installs a table.
+      const rest = args.filter((arg, j) => arg !== '-u' && args[j - 1] !== '-u');
+      if (rest.length === 0 || /^(?:-l|-h|--help|-V|--version)$/.test(rest[0] ?? '')) return false;
+      return true;
+    }
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':

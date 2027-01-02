@@ -296,3 +296,19 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('crontab writes', () => {
+  it.each([
+    'crontab my.cron', 'crontab -r', 'crontab -e', 'crontab -u www-data my.cron',
+    'echo "* * * * * cmd" | crontab -', 'crontab -l | sed s/a/b/ | crontab -',
+    'sudo crontab -u root /etc/cron.d/backup',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'crontab -l', 'crontab -l -u www-data', 'sudo crontab -l', 'crontab --help', 'man crontab',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
