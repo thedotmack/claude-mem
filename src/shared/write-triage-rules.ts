@@ -219,9 +219,21 @@ function mutatingSegment(words: string[], depth: number): boolean {
       return inner.length > 0 && (depth >= 2 || mutatingSegment(inner, depth + 1));
     }
     case 'find': return mutatingFind(args, depth);
+    case 'manage.py':
     case 'python':
-    case 'python3':
-      return args[0] === '-m' && /^pip3?$/.test(args[1]) && args.some(arg => PACKAGE_WRITES.has(arg));
+    case 'python3': {
+      // Django's manage.py: these commands change the database, load
+      // fixtures or write files; showmigrations, check, sqlmigrate, test,
+      // shell and runserver only read.
+      const command = rawExe.toLowerCase() === 'manage.py' ? args[0] : args[1];
+      if (rawExe.toLowerCase() !== 'manage.py' && args[0] !== 'manage.py') {
+        return args[0] === '-m' && /^pip3?$/.test(args[1]) && args.some(arg => PACKAGE_WRITES.has(arg));
+      }
+      // Django's manage.py: these commands change the database, load
+      // fixtures or write files; showmigrations, check, sqlmigrate, test,
+      // shell and runserver only read.
+      return /^(?:migrate|flush|loaddata|collectstatic|makemigrations|createsuperuser|startapp|startproject)$/.test(command ?? '');
+    }
     case 'bash':
     case 'sh':
     case 'zsh':
