@@ -386,6 +386,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     reasoningOff: 'effort-none',
   },
   {
+    id: 'saetta-ai',
+    label: 'Saetta AI (saettaai.com)',
+    baseUrl: 'https://saettaai.com/api/v1',
+    defaultModel: 'saetta-ai',
+    requiresApiKey: true,
+    hint: 'Key from saettaai.com/account?tab=keys, included in the paid plans; one model id, saetta-ai, listed by GET saettaai.com/api/v1/models with the key.',
+    // `reasoning_effort: "none"` selects the quickest level.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',
