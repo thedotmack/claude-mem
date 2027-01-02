@@ -386,6 +386,18 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     reasoningOff: 'effort-none',
   },
   {
+    id: 'hips',
+    label: 'HIPS (hips.com)',
+    baseUrl: 'https://ai.hips.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'qwen4-35b-a3b',
+    requiresApiKey: true,
+    hint: 'Key from console.hips.com; model ids such as qwen4-35b-a3b or deepseek-v4.1-flash, listed by GET ai.hips.com/v1/models with the key.',
+    // `reasoning_effort: "none"` turns thinking off on the default model.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',

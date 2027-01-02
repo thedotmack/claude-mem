@@ -149,6 +149,7 @@ endpoint or model you pinned yourself.
 | `voight` | `https://gateway.voight.xyz/v1` | yes |
 | `haryai` | `https://api.haryai.com/v1` | yes |
 | `builditomi` | `https://api.builditomi.com/v1` | yes |
+| `hips` | `https://ai.hips.com/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `wafer` | `https://pass.wafer.ai/v1` | yes |
@@ -1263,6 +1264,38 @@ counts, time, model name and account are kept for billing.
 
 The preset sends `reasoning_effort: "none"`, which both models accept. The Arka
 docs say replies start sooner this way, but follow instructions less closely.
+
+## HIPS
+
+[HIPS](https://hips.com) is an inference marketplace on a distributed GPU
+network, at `https://ai.hips.com/v1`. Model ids are unprefixed, such as
+`qwen4-35b-a3b` (the preset's default) or `deepseek-v4.1-flash`, and are passed
+verbatim. `GET https://ai.hips.com/v1/models` lists them and needs the key;
+prices are on the [pricing page](https://hips.com/pricing). Billing is per token
+from prepaid credit. Keys come from
+[the console](https://console.hips.com); setup notes are in
+[the HIPS docs](https://hips.com/docs).
+
+HIPS is HIPS Payment Group Limited, incorporated in Ireland, and its
+[terms](https://hips.com/legal/terms) are governed by the laws of Ireland.
+Observer inputs can include code and tool output. They go to HIPS, which runs
+them in its data centers, with approved providers or on providers' own GPUs; the
+owner of that hardware can in principle access a request while it runs. Its
+[privacy notice](https://hips.com/legal/privacy) says HIPS does not log prompts,
+and trains on them only if you allow it in Request History, or in abuse and
+fraud cases. The default model has the zero data retention (ZDR) mark; a model
+without that mark may keep what you send and train on it.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "hips",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your HIPS API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen4-35b-a3b"
+}
+```
+
+The preset sends `reasoning_effort: "none"`, which `qwen4-35b-a3b` accepts.
 
 ## Cheaper Inference
 
