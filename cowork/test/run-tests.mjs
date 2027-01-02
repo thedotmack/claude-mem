@@ -115,6 +115,11 @@ await run('observation', { session_id: 's1', tool_name: 'Read', tool_use_id: 'tu
 const ing2 = received.find(r => r.url.startsWith('/api/hooks/ingest'));
 check('response truncated to ~16KB', typeof ing2?.body.payload.tool_response === 'string' && ing2.body.payload.tool_response.length < 17000 && ing2.body.payload.tool_response.includes('truncated'));
 
+received = [];
+await run('observation', { session_id: 's1', tool_name: 'Read', tool_use_id: 'tu_emoji', tool_input: {}, tool_response: 'x'.repeat(15999) + '🚀 launched' });
+const emojiCut = received.find(r => r.url.startsWith('/api/hooks/ingest'))?.body.payload.tool_response ?? '';
+check('a cut never keeps half of an emoji', /^x{15999}\n…\[claude-mem truncated 11 chars\]$/.test(emojiCut));
+
 // ---- 2b. secret redaction ----
 console.log('\n[2b] secret redaction');
 received = [];

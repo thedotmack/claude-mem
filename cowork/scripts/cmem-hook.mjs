@@ -277,7 +277,9 @@ function truncate(v, cap) {
   if (v == null) return v;
   const s = typeof v === 'string' ? v : JSON.stringify(v);
   if (s.length <= cap) return v;
-  return s.slice(0, cap) + `\n…[claude-mem truncated ${s.length - cap} chars]`;
+  // Never keep half of an emoji: it is not valid text.
+  const kept = s.slice(0, cap).replace(/[\uD800-\uDBFF]$/, '');
+  return kept + `\n…[claude-mem truncated ${s.length - kept.length} chars]`;
 }
 
 // ---------- secret redaction ----------

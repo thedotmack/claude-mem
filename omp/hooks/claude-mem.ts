@@ -575,6 +575,11 @@ async function currentRules(cwd: string): Promise<string> {
   return isCurrent() ? section : "";
 }
 
+/** Cut without keeping half of an emoji, which is not valid text. */
+function cutWholeCharacters(value: string, maxChars: number): string {
+  return value.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 function textFromContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -937,7 +942,7 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
     const target = session ?? newSession();
     if (target.excluded) return;
     const response = stripPrivateBlocks(textFromContent(event?.content));
-    const text = response.length > MAX_LEN ? response.slice(0, MAX_LEN) : response;
+    const text = response.length > MAX_LEN ? cutWholeCharacters(response, MAX_LEN) : response;
     const toolInput = nativeToolName === "read" ? fileReadInput(event?.input, event?.details) : event?.input;
     if (target.rules && ["Read", "Edit", "Write"].includes(toolName)) {
       const details = event?.details as { resolvedPath?: unknown; isDirectory?: boolean; kind?: string } | undefined;

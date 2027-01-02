@@ -611,10 +611,15 @@ export function formatObservationMessage(
   return truncateText(parts.join("\n\n"), DETAILED_FEED_MAX_CHARS);
 }
 
+/** Cut without keeping half of an emoji, which is not valid text. */
+function cutWholeCharacters(value: string, maxChars: number): string {
+  return value.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 function truncateText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   const hardLimit = Math.max(0, maxChars - 3);
-  const truncated = value.slice(0, hardLimit);
+  const truncated = cutWholeCharacters(value, hardLimit);
   const lastWhitespace = truncated.search(/\s+\S*$/);
   const boundary = lastWhitespace > Math.floor(hardLimit * 0.65) ? lastWhitespace : hardLimit;
   return `${truncated.slice(0, boundary).trimEnd()}...`;
@@ -1071,7 +1076,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     toolResponseText = stripPrivateSpans(toolResponseText);
     const MAX_TOOL_RESPONSE_LENGTH = 1000;
     if (toolResponseText.length > MAX_TOOL_RESPONSE_LENGTH) {
-      toolResponseText = toolResponseText.slice(0, MAX_TOOL_RESPONSE_LENGTH);
+      toolResponseText = cutWholeCharacters(toolResponseText, MAX_TOOL_RESPONSE_LENGTH);
     }
 
     // Fall back to the process cwd when no hook reported a workspaceDir, so a
