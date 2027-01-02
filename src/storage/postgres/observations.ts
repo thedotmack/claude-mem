@@ -321,7 +321,7 @@ export class PostgresObservationRepository {
         input.teamId,
         input.serverSessionId ?? null,
         input.kind ?? 'observation',
-        redactJsonStrings(stripMemoryTagsFromJsonStrings(input.content)),
+        redactJsonStrings(stripMemoryTagsFromJsonStrings(stripNul(input.content))),
         input.generationKey ?? null,
         JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(stripNul(input.metadata ?? {})))),
         input.embedding == null ? null : JSON.stringify(input.embedding),
