@@ -462,7 +462,7 @@ const KEYVALUE_RE = /((?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|client
 // Cookie/Set-Cookie and Authorization header values, whatever the scheme.
 const COOKIE_RE = /\b((?:set-)?cookie|(?:proxy-)?authorization)(["']?\s*[:=]\s*["']?)(?!\[cmem-redacted\])[^\n\r"']{4,}/gi;
 // scheme://user:password@host: keep scheme and host, redact the whole userinfo.
-const URI_RE = /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s"'`]+)/g;
+const URI_RE = /\b([A-Za-z][A-Za-z0-9+.-]*:(?:\\{0,3}\/){2})([^\s"'`]+)/g;
 
 function redactUriCredentials(text: string): string {
   return text.replace(URI_RE, (match, scheme: string, rest: string) => {
