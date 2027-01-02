@@ -243,6 +243,45 @@ export class PostgresObservationGenerationJobRepository {
     throw new Error('observation generation job status transition was not applied');
   }
 
+  // Ending a session again after more turns: its finished summary job runs once
+  // more if events were saved since. The run needs its own BullMQ id, because
+  // BullMQ keeps the finished job and ignores an add() with the same id.
+  async requeueForNewSessionEvents(input: {
+    id: string;
+    projectId: string;
+    teamId: string;
+    bullmqJobId: string;
+  }): Promise<PostgresObservationGenerationJob | null> {
+    const row = await queryOne<JobRow>(
+      this.client,
+      `
+        UPDATE observation_generation_jobs AS j
+        SET
+          status = 'queued',
+          bullmq_job_id = $4,
+          attempts = 0,
+          completed_at = NULL,
+          failed_at = NULL,
+          last_error = NULL,
+          updated_at = now()
+        WHERE j.id = $1
+          AND j.project_id = $2
+          AND j.team_id = $3
+          AND j.status IN ('completed', 'failed')
+          AND EXISTS (
+            SELECT 1 FROM agent_events e
+            WHERE e.server_session_id = j.server_session_id
+              AND e.project_id = j.project_id
+              AND e.team_id = j.team_id
+              AND e.created_at > COALESCE(j.completed_at, j.failed_at)
+          )
+        RETURNING *, extract(epoch from locked_at)::text AS locked_at_token
+      `,
+      [input.id, input.projectId, input.teamId, input.bullmqJobId]
+    );
+    return row ? mapJobRow(row) : null;
+  }
+
   // Rows left in `processing` by a worker that died mid-job. Nothing else
   // moves them: lockOutbox skips a `processing` row on redelivery and retry
   // refuses one with 409. Server-wide by design.

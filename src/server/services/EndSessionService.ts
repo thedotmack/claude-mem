@@ -3,8 +3,9 @@
 // Shared session-end + summary-job path used by both `/v1/sessions/:id/end`
 // (canonical) and `src/server/compat/SessionsSummarizeAdapter.ts` (legacy
 // translator). Both call sites must produce identical Postgres state and
-// queue effects: ended_at idempotency, exactly one outbox row per session
-// summary, deterministic BullMQ job id.
+// queue effects: ended_at idempotency and exactly one outbox row per session
+// summary. The Stop hook ends the session after every turn, so that row runs
+// again when the session has new events.
 //
 // This module MUST NOT import from src/services/worker/* — Phase 9 keeps
 // the compat shim coupled to Server beta core only.
@@ -84,7 +85,12 @@ export class EndSessionService {
         actorId: input.actorId ?? null,
         sourceAdapter: input.sourceAdapter ?? null,
       });
-      const outbox = await jobsRepo.create({
+      const bullmqJobId = buildSummaryJobId({
+        serverSessionId: ended.id,
+        teamId: ended.teamId,
+        projectId: ended.projectId,
+      });
+      const summaryJob = await jobsRepo.create({
         id: outboxId,
         projectId: ended.projectId,
         teamId: ended.teamId,
@@ -92,13 +98,15 @@ export class EndSessionService {
         sourceId: ended.id,
         serverSessionId: ended.id,
         jobType: SUMMARY_JOB_TYPE,
-        bullmqJobId: buildSummaryJobId({
-          serverSessionId: ended.id,
-          teamId: ended.teamId,
-          projectId: ended.projectId,
-        }),
+        bullmqJobId,
         payload: summaryPayload as unknown as Record<string, unknown>,
       });
+      const outbox = await jobsRepo.requeueForNewSessionEvents({
+        id: summaryJob.id,
+        projectId: summaryJob.projectId,
+        teamId: summaryJob.teamId,
+        bullmqJobId: `${bullmqJobId}_${outboxId}`,
+      }) ?? summaryJob;
       await eventsLogRepo.append({
         generationJobId: outbox.id,
         projectId: outbox.projectId,

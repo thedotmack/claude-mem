@@ -459,6 +459,17 @@ async function persistGeneratedObservations(
       }
     }
 
+    // A summary made after a later turn read the whole session again, so it
+    // replaces the one from the turn before.
+    if (fresh.sourceType === 'session_summary' && persisted.length > 0) {
+      await client.query(
+        `DELETE FROM observations
+         WHERE project_id = $1 AND team_id = $2 AND server_session_id = $3
+           AND created_by_job_id = $4 AND id <> ALL($5)`,
+        [fresh.projectId, fresh.teamId, fresh.serverSessionId, fresh.id, persisted.map(o => o.id)],
+      );
+    }
+
     // Advance outbox status. Phase 1 transitionStatus enforces legal
     // transitions and tenant scope inside its WHERE clause.
     await jobsRepo.transitionStatus({
