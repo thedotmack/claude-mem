@@ -1221,7 +1221,7 @@ function runWireGatewayRoutesCli(args: string[], config: WireGatewayConfig): voi
       upstreamBaseUrl: flags.upstream,
       captureSource: captureSource as WireGatewayCaptureSource,
     });
-    writeStdoutLine(`Route ${routeId} → ${route.upstreamBaseUrl} (agent ${route.agentId}, capture ${route.captureSource})`);
+    writeStdoutLine(`Route ${routeId} → ${withUrlSecretsMasked(route.upstreamBaseUrl)} (agent ${route.agentId}, capture ${route.captureSource})`);
     writeStdoutLine(`  Base URL for the agent: http://${formatHostForUrl(config.host)}:${config.port}/r/${routeId}`);
     return;
   }
@@ -1236,7 +1236,7 @@ function runWireGatewayRoutesCli(args: string[], config: WireGatewayConfig): voi
       const switches = Object.entries(ROUTE_FEATURE_SWITCHES)
         .map(([, feature]) => (route.features?.[feature.feature] === undefined ? '' : `  ${feature.listLabel}=${route.features[feature.feature] ? 'on' : 'off'}`))
         .join('');
-      writeStdoutLine(`${routeId}  agent=${route.agentId}  capture=${route.captureSource}  upstream=${route.upstreamBaseUrl}${switches}`);
+      writeStdoutLine(`${routeId}  agent=${route.agentId}  capture=${route.captureSource}  upstream=${withUrlSecretsMasked(route.upstreamBaseUrl)}${switches}`);
     }
     return;
   }

@@ -13,7 +13,7 @@ import { readConfigValue } from '../../src/services/wire-gateway/wiring/config-d
 import { diffConfigLines, formatConfigDiffLine, maskSecretLine } from '../../src/services/wire-gateway/wiring/config-diff.js';
 import { prepareAgentLaunch, spawnAgentWithInheritedStdio } from '../../src/services/wire-gateway/wiring/launcher.js';
 import { runWirePreview } from '../../src/services/wire-gateway/wiring/preview.js';
-import { createLaunch, disconnectAllAgents, runWireAgentCli, wiredAgentIds } from '../../src/services/wire-gateway/wiring/wire-agent-cli.js';
+import { createLaunch, disconnectAllAgents, printConnectResult, runWireAgentCli, wiredAgentIds } from '../../src/services/wire-gateway/wiring/wire-agent-cli.js';
 import { connectAgent, splitUpstreamForRoute } from '../../src/services/wire-gateway/wiring/wiring-engine.js';
 import { startWireGatewayForTest } from './helpers/start-wire-gateway.js';
 import { recordingSideEffects, WiringSandbox } from './helpers/wiring-sandbox.js';
@@ -86,6 +86,21 @@ describe('config diff (magpie preview.go diffLines)', () => {
     expect(maskSecretLine('[auth]')).toBe('[auth]');
     expect(maskSecretLine('  ["a", "b"],')).toBe('  ["a", "b"],');
     expect(maskSecretLine('"baseURL": "http://127.0.0.1:1/r/x"')).toBe('"baseURL": "http://127.0.0.1:1/r/x"');
+  });
+});
+
+describe('a provider URL with a user and password', () => {
+  it('is printed without them by preview and connect', async () => {
+    const box = sandbox('url-password');
+    const config = (baseUrl: string) => `{\n  "providers": {\n    "corp": {\n      "base_url": "${baseUrl}"\n    }\n  }\n}\n`;
+    box.write('.config/crush/crush.json', config('https://team:fakepw@llm.corp.example/v1'));
+    const diff = diffConfigLines(config('https://team:fakepw@llm.corp.example/v1'), config('http://127.0.0.1:1/r/x/v1')).map(formatConfigDiffLine);
+    expect(diff).toEqual(['~       "base_url": "http://127.0.0.1:1/r/x/v1"   (was "base_url": "https://••••@llm.corp.example/v1")']);
+
+    const printed: string[] = [];
+    printConnectResult(descriptor('crush'), await connectAgent(descriptor('crush'), box.options(recordingSideEffects())), (line) => printed.push(line));
+    expect(printed.join('\n')).toContain('llm.corp.example');
+    expect(printed.join('\n')).not.toContain('fakepw');
   });
 });
 
