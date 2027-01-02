@@ -307,6 +307,21 @@ describe('observationHandler — subagent observation filtering (#2736)', () => 
     expect((await spooled()).length).toBe(0);
   });
 
+  it('leaves out session-memory notes and Kimi bookkeeping on the server runtime, as worker ingest does', async () => {
+    mockRuntime = serverRuntime();
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+    const edit = (file_path: string) => baseInput({ toolName: 'Edit', toolInput: { file_path, old_string: 'a', new_string: 'b' } });
+
+    await observationHandler.execute(edit('/home/me/.claude/projects/p/s/session-memory/summary.md'));
+    await observationHandler.execute(baseInput({ platform: 'kimi', toolName: 'TodoList', toolInput: { todos: [] } }));
+    expect(recordEventLog).toHaveLength(0);
+
+    await observationHandler.execute(edit('/repo/src/session-memory.ts'));
+    await observationHandler.execute(baseInput({ toolName: 'TaskList', toolInput: {} })); // Claude Code's own tool
+    expect(recordEventLog).toHaveLength(2);
+    expect(await spooled()).toHaveLength(0);
+  });
+
   it('honors CLAUDE_MEM_SKIP_BASH_PATTERNS on the server runtime', async () => {
     mockRuntime = serverRuntime();
     mockSettings.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat)\\b';
