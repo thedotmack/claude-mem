@@ -628,17 +628,25 @@ function renderContent(): string {
     return renderErrorBox(t.workerErrorTitle, errors.worker || t.statusOffline);
   }
 
+  const noMatchBox = `
+    <div class="empty-box">
+      <h3>${escapeHtml(t.emptyObsSearchTitle)}</h3>
+      <p>${escapeHtml(t.emptyObsSearchDesc)}</p>
+    </div>`;
+  // The type filter narrows observations alone; the other tabs are narrowed by the words and the project.
+  const searchedOrInProject = Boolean(state.query || state.project !== 'all');
+
   if (state.tab === 'observations') {
     const obsError = errors.observations || (state.query ? errors.search : undefined);
     if (obsError) {
       return renderErrorBox(state.query ? t.searchErrorTitle : t.observationsErrorTitle, obsError);
     }
-    const isFiltered = Boolean(state.query || state.obsType !== 'all' || state.project !== 'all');
     if (!d.observations.length) {
+      if (hasActiveFilters()) return noMatchBox;
       return `
         <div class="empty-box">
-          <h3>${escapeHtml(isFiltered ? t.emptyObsSearchTitle : t.emptyObsTitle)}</h3>
-          <p>${escapeHtml(isFiltered ? t.emptyObsSearchDesc : t.emptyObsDesc)}</p>
+          <h3>${escapeHtml(t.emptyObsTitle)}</h3>
+          <p>${escapeHtml(t.emptyObsDesc)}</p>
         </div>`;
     }
     const cards = d.observations
@@ -697,6 +705,7 @@ function renderContent(): string {
       return renderErrorBox(state.query ? t.searchErrorTitle : t.summariesErrorTitle, sumError);
     }
     if (!d.summaries.length) {
+      if (searchedOrInProject) return noMatchBox;
       return `
         <div class="empty-box">
           <h3>${escapeHtml(t.emptySummariesTitle)}</h3>
@@ -731,7 +740,7 @@ function renderContent(): string {
   }
   if (!d.sessions.length) {
     return `
-      <div class="empty-box"><h3>${escapeHtml(t.emptySessionsTitle)}</h3></div>
+      ${searchedOrInProject ? noMatchBox : `<div class="empty-box"><h3>${escapeHtml(t.emptySessionsTitle)}</h3></div>`}
       ${d.pagination?.sessionsHasMore ? renderPaginationFooter(0, d.stats.sessions, true) : ''}`;
   }
   const cards = d.sessions
