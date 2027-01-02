@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { boundedErrors, declaredCandidates, deliverableRoots, isOutsideSourceTree, resolveCandidatePath, type GitRunner, type RepositoryLookup } from '../../src/cli/deliverables-capture.js';
@@ -36,6 +36,30 @@ describe('isOutsideSourceTree', () => {
     expect(isOutsideSourceTree(join(dir, 'notes.md'), cache)).toBe(true);
     expect(cache.get(join(repo, 'src'))).toEqual({ kind: 'repository', root: execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo, encoding: 'utf-8' }).trim() });
     expect(cache.get(dir)).toEqual({ kind: 'none' });
+  });
+
+  it.skipIf(process.platform === 'win32')('knows a folder outside every repository when git speaks another language', () => {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$LC_ALL" = C ]; then echo 'fatal: not a git repository (or any of the parent directories): .git' >&2
+else echo 'fatal: Kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git' >&2; fi
+exit 128
+`);
+    chmodSync(join(bin, 'git'), 0o755);
+    writeFileSync(join(dir, 'report.html'), 'x');
+    const saved = { PATH: process.env.PATH, LC_ALL: process.env.LC_ALL };
+    process.env.PATH = `${bin}:${saved.PATH}`;
+    process.env.LC_ALL = 'de_DE.UTF-8';
+    try {
+      expect(isOutsideSourceTree(join(dir, 'report.html'))).toBe(true);
+      expect(warnings).not.toHaveBeenCalled();
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 
   it('treats a failed git check as unknown, not as outside a repository, so nothing is copied on it', () => {
