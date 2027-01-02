@@ -5,6 +5,7 @@ import { interpolate, useI18n } from '@/lib/i18n'
 import { CMEM_ACCOUNT_URL } from '../../../../../shared/setup-funnel.ts'
 import { CMEM_MCP_URL, type HistoryImportProgress, type SetupHistory, type SetupTool } from '../setup-data'
 import type { HistoryImportStatus, MemoryBranch } from '../setup-flow'
+import { formatCount } from '../format'
 import { CopyText, PageHeading, PrivateWorkViewLink, SetupActions, SetupButton, SetupError, ToolMark, type SetupBack } from './shared'
 
 function CopyUrl({ toolName }: { toolName: string }) {
@@ -45,26 +46,23 @@ const IMPORT_RUN_WORDS: Record<HistoryImportProgress['state'], string> = {
   failed: 'The import couldn’t finish.',
 }
 
-/** Counts as the setup screens write them. */
-const number = (value: number) => value.toLocaleString('en-US')
-
 /**
  * A run the person stopped (E9): how far it got, what was on its way when they stopped, and how to go on. "Sent" counts
  * every memory cmem.ai answered for, including any it skipped because it already had them or could not read them, so
  * this line says sent, never that they all reached the account.
  */
 function ImportStopped({ result }: { result: HistoryImportProgress }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const unconfirmed = result.unconfirmed
   return (
     <div className="history-stopped" role="status">
       <p className="history-stopped-title">{t(IMPORT_RUN_WORDS.stopped)}</p>
       {result.sent !== undefined && result.total !== undefined && (
-        <p className="tabular">{interpolate(t('{sent} of {total} memories were sent before you stopped.'), { sent: number(result.sent), total: number(result.total) })}</p>
+        <p className="tabular">{interpolate(t('{sent} of {total} memories were sent before you stopped.'), { sent: formatCount(result.sent, locale), total: formatCount(result.total, locale) })}</p>
       )}
       {unconfirmed !== undefined && (
         <p className="tabular">{unconfirmed === 1 ? t('1 more was on its way when you stopped. cmem.ai may have saved it.')
-          : interpolate(t('{count} more were on their way when you stopped. cmem.ai may have saved some of them.'), { count: number(unconfirmed) })}</p>
+          : interpolate(t('{count} more were on their way when you stopped. cmem.ai may have saved some of them.'), { count: formatCount(unconfirmed, locale) })}</p>
       )}
       <p>{t('Nothing was deleted on this computer or in your account. Importing again skips memories already there.')}</p>
     </div>
@@ -79,16 +77,16 @@ function ImportStopped({ result }: { result: HistoryImportProgress }) {
  * has) says what it added and what the others were, so the person can tell their history is there.
  */
 function ImportReceipt({ result }: { result: HistoryImportProgress | null }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const imported = result?.imported ?? 0
   const skipped = result?.skipped ?? 0
   const sent = result?.sent
-  if (!skipped || sent === undefined) return <p className="history-done tabular" role="status">{interpolate(t(IMPORT_RUN_WORDS.done), { count: number(imported) })}</p>
+  if (!skipped || sent === undefined) return <p className="history-done tabular" role="status">{interpolate(t(IMPORT_RUN_WORDS.done), { count: formatCount(imported, locale) })}</p>
   return (
     <div className="history-done" role="status">
-      <p className="tabular">{interpolate(t('This import added {imported} of {sent} memories to your CMEM account · Ready to search.'), { imported: number(imported), sent: number(sent) })}</p>
+      <p className="tabular">{interpolate(t('This import added {imported} of {sent} memories to your CMEM account · Ready to search.'), { imported: formatCount(imported, locale), sent: formatCount(sent, locale) })}</p>
       <p className="history-done-rest tabular">{skipped === 1 ? t('The other 1 was already there, or cmem.ai couldn’t read it.')
-        : interpolate(t('The other {count} were already there, or cmem.ai couldn’t read them.'), { count: number(skipped) })}</p>
+        : interpolate(t('The other {count} were already there, or cmem.ai couldn’t read them.'), { count: formatCount(skipped, locale) })}</p>
     </div>
   )
 }
@@ -108,7 +106,7 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
   stopping: boolean
   onImport: () => void; onStop: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [permission, setPermission] = useState(false)
   const planRefused = result?.state === 'failed' && isPlanRefusal(result)
   return (
@@ -117,7 +115,7 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
       <p>{t('Add memories Claude-Mem already saved for your projects to your account.')}</p>
       {status === 'complete' ? <ImportReceipt result={result} /> : (
         <>
-          <p className="history-count tabular">{interpolate(t('{projects} projects · {sessions} sessions · {observations} memories'), { projects: history.projects, sessions: history.sessions, observations: number(history.observations) })}</p>
+          <p className="history-count tabular">{interpolate(t('{projects} projects · {sessions} sessions · {observations} memories'), { projects: history.projects, sessions: history.sessions, observations: formatCount(history.observations, locale) })}</p>
           {/* The last run, as the worker reports it. */}
           {result?.state === 'failed' && (
             <SetupError

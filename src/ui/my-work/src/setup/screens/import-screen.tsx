@@ -1,6 +1,7 @@
 import { InfoIcon } from 'lucide-react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import type { HistoryImportProgress } from '../setup-data'
+import { formatCount } from '../format'
 import { PageHeading, SetupActions, SetupButton, type SetupBack } from './shared'
 
 /** The PROTO history-import phases, minus "Bringing over your sessions.": the import carries observations only (gap G2). */
@@ -23,7 +24,7 @@ export function ImportScreen({ progress, back, stopping, onStop }: {
   stopping: boolean
   onStop: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const percent = progress?.percent ?? 0
   return (
     <section aria-labelledby="import-title">
@@ -37,7 +38,7 @@ export function ImportScreen({ progress, back, stopping, onStop }: {
           <p className="scan-status" role="status" aria-live="polite">{t(PHASES[Math.min(PHASES.length - 1, Math.floor(percent / PHASE_SPAN))])}</p>
           {/* "<sent> of <total>" only when the worker reports both (plan G19). */}
           {progress?.sent !== undefined && progress.total !== undefined && (
-            <p className="import-count tabular">{interpolate(t('{done} of {total}'), { done: progress.sent.toLocaleString('en-US'), total: progress.total.toLocaleString('en-US') })}</p>
+            <p className="import-count tabular">{interpolate(t('{done} of {total}'), { done: formatCount(progress.sent, locale), total: formatCount(progress.total, locale) })}</p>
           )}
         </div>
         <p className="setup-hint"><InfoIcon aria-hidden="true" />{t('Keep this page open. When the import finishes, you return to Finish Setup.')}</p>
