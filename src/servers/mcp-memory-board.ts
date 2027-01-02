@@ -5,12 +5,12 @@ import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import type { SelectedRuntime } from '../services/hooks/runtime-selector.js';
 import { isAntigravityHookPlatform } from '../shared/platform-source.js';
 import type { SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
-import { foldCase } from '../shared/fold-case.js';
 import { retainTextHeadTail } from '../shared/text-truncation.js';
 import { getViewerBaseUrl, getWorkerPort, workerHttpRequest } from '../shared/worker-utils.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { logger } from '../utils/logger.js';
 import { MAX_LISTING_OFFSET } from '../ui/listing-offset-limit.js';
+import { hasEveryWord } from '../ui/viewer/utils/search.js';
 import {
   CLAUDE_MEM_UPDATE_COMMAND,
   UPDATE_CHECK_STATUSES,
@@ -238,13 +238,7 @@ function normalizeSession(raw: Record<string, unknown>): MemoryBoardSession {
 
 function filterSessionsByQuery(sessions: MemoryBoardSession[], query: string): MemoryBoardSession[] {
   if (!query) return sessions;
-  const folded = foldCase(query);
-  return sessions.filter(
-    (s) =>
-      foldCase(s.title).includes(folded)
-      || foldCase(s.firstPrompt).includes(folded)
-      || foldCase(s.project).includes(folded),
-  );
+  return sessions.filter((s) => hasEveryWord(`${s.title}\n${s.firstPrompt}\n${s.project}`, query));
 }
 
 function clampBoardLimit(rawLimit: unknown, fallback = DEFAULT_BOARD_LIMIT): number {
