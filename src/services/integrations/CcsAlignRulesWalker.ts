@@ -650,10 +650,13 @@ export function discoverLayerPaths(opts: {
   const userMemory = path.join(home, 'user-memory');
   housePaths.push(userMemory);
 
-  // House: also check home-based agent data
+  // House: also check home-based agent data, without the seats below `agents/`.
+  // A seat file read as house text would duplicate itself on every line.
   const agentDataRoot = path.join(home, 'agent-data');
   if (existsSync(agentDataRoot)) {
-    housePaths.push(agentDataRoot);
+    for (const name of readdirSync(agentDataRoot)) {
+      if (name !== 'agents') housePaths.push(path.join(agentDataRoot, name));
+    }
   }
 
   // Project: .cmem-projects/<project>/
