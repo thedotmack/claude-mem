@@ -33,7 +33,7 @@ import {
 } from './search/index.js';
 import type { SearchResults, StrategySearchResult, DateRange } from './search/index.js';
 import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
-import { isCategoryRequested, type SearchCategory, type SearchFallbackReason } from './search/types.js';
+import { SEARCH_CATEGORIES, isCategoryRequested, type SearchCategory, type SearchFallbackReason } from './search/types.js';
 import { MeaningSearchUnavailableError } from './search/errors.js';
 import { projectReadKeysFor } from './search/project-where-filter.js';
 import { withLowercase } from './search/with-lowercase.js';
@@ -619,13 +619,17 @@ export class SearchManager {
       hasToolError,
     });
 
-    const searchObservations = isCategoryRequested(category, 'observations');
-    // `type` names what a caller searches, whatever the other filters (search-request-boundary.test.ts). In the viewer it
-    // is one more filter: a kind that records no concepts or files has nothing about the one the reader pressed.
-    const viewerConcepts = viewer && !!concepts?.length;
-    const viewerFiles = viewer && !!files?.length;
-    const searchSessions = !hasToolError && !viewerConcepts && isCategoryRequested(category, 'sessions');
-    const searchPrompts = !hasToolError && !viewerConcepts && !viewerFiles && isCategoryRequested(category, 'prompts');
+    // The viewer combines the selected kinds with the file or concept on the
+    // opened record. Use that same selection for meaning and keyword matches.
+    const searchTypes = SEARCH_CATEGORIES.filter(kind => {
+      if (!isCategoryRequested(category, kind)) return false;
+      if (kind === 'observations') return true;
+      if (hasToolError || (viewer && concepts?.length)) return false;
+      return !(viewer && files?.length && kind === 'prompts');
+    });
+    const searchObservations = searchTypes.includes('observations');
+    const searchSessions = searchTypes.includes('sessions');
+    const searchPrompts = searchTypes.includes('prompts');
     const idText = viewer ? viewerRecordIdText(query) : undefined;
     const recordId = Number(idText);
     const exactId = Number.isSafeInteger(recordId);
@@ -645,8 +649,7 @@ export class SearchManager {
     const textIndex = format !== 'json' && format !== 'export' && !exactId;
     // Even for one kind, growing the pool can move new matches ahead of a page already shown.
     const fixedDateWindow = textIndex && dateOrdered && textSearch;
-    const pagesMergedIndex = textIndex && pageOffset > 0
-      && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
+    const pagesMergedIndex = textIndex && pageOffset > 0 && searchTypes.length > 1;
     const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
     if (!textSearch) {
@@ -662,7 +665,7 @@ export class SearchManager {
         prompts = this.sessionSearch.searchUserPrompts(undefined, sqliteOptions);
       }
     }
-    else if (this.vectorSearch && !keywordOnly) {
+    else if (this.vectorSearch && !keywordOnly && searchTypes.length > 0) {
       // HTTP pagination values can be strings. Keep enough filtered rows to
       // reach the page, and apply the offset only after supplementation/union.
       const offset = Number(options.offset || 0);
@@ -672,7 +675,7 @@ export class SearchManager {
       const semanticLimit = SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES;
       const candidates = {
         ...options, offset: 0, limit: fixedDateWindow ? Math.min(pageEnd, semanticLimit) : pageEnd,
-        query, searchType: category ?? 'all', obsType: effectiveObsType, concepts, files, hasToolError,
+        query, searchType: searchTypes, obsType: effectiveObsType, concepts, files, hasToolError,
         orderBy: options.orderBy ?? 'relevance',
       };
       let vectorResult: StrategySearchResult | undefined;
@@ -871,7 +874,7 @@ export class SearchManager {
 
       const rows = hydrateViewerSearchRows(this.sessionStore.db, { observations, sessions, prompts });
       let meaningSearch: MeaningSearchCoverage | undefined;
-      if (textSearch && idText === undefined) {
+      if (textSearch && idText === undefined && searchTypes.length > 0) {
         if (!vectorUsed) meaningSearch = 'unavailable';
         else if (semanticIncomplete) meaningSearch = 'limited';
       }

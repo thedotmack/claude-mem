@@ -951,3 +951,31 @@ it('leaves out the kinds that record no files or concepts, also when the reader 
     }
   }
 });
+
+it('keeps viewer concept filters when searching selected kinds by meaning', async () => {
+  store.db.run("UPDATE observations SET concepts = ? WHERE title = 'Known'", [JSON.stringify(['login'])]);
+  const search = managerWithObserverCandidates();
+  const args = { query: 'related', format: 'json', project: 'alpha', concept: 'login' };
+  const result = await search.search({ ...args, type: 'observations,sessions,prompts' }, undefined, { viewer: true });
+  expect(result.observations).toMatchObject([{ title: 'Known', matchedBy: 'meaning' }]);
+  expect(result.sessions).toEqual([]);
+  expect(result.prompts).toEqual([]);
+  const promptsOnly = { ...args, type: 'prompts' };
+  const empty = await search.search(promptsOnly, undefined, { viewer: true });
+  expect(empty.totalResults).toBe(0);
+  expect(empty.meaningSearch).toBeUndefined();
+  // Outside the viewer an explicit category still selects what to search.
+  expect((await search.search(promptsOnly)).prompts).toHaveLength(1);
+});
+
+it('keeps file-matching summaries but excludes prompts from viewer keyword supplementation', async () => {
+  store.db.run("UPDATE session_summaries SET files_edited = ? WHERE project = 'alpha'", [JSON.stringify(['src/auth.ts'])]);
+  const search = manager(fixedVectorSearch());
+  const args = { query: 'needle', format: 'json', filePath: 'src/auth.ts', type: 'sessions,prompts' };
+  for (const orderBy of ['relevance', 'date_desc']) {
+    const result = await search.search({ ...args, orderBy }, undefined, { viewer: true });
+    expect(result.sessions).toMatchObject([{ project: 'alpha', matchedBy: 'keyword' }]);
+    expect(result.prompts).toEqual([]);
+    expect(result.totalResults).toBe(1);
+  }
+});
