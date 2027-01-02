@@ -244,7 +244,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'dpkg':
       // -l/-L/-s/-S/-I/-C list or audit; these flags install, remove,
       // unpack or configure packages and selections.
-      return args.some(arg => /^(?:-[a-zA-Z]*[iIrP]|--(?:install|remove|purge|unpack|configure|clear-selections|set-selections)(?:=|$))/.test(arg));
+      return args.some(arg => /^(?:-[a-zA-Z]*(?:i(?![A-Za-z])|[rpP])|--(?:install|remove|purge|unpack|configure|clear-selections|set-selections)(?:=|$))/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
