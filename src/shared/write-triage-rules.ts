@@ -84,6 +84,7 @@ const DEPLOY_WRITES: Record<string, RegExp> = {
   helm: /^(?:install|upgrade|uninstall|rollback)\b/,
   terraform: /^(?:apply|destroy|import|init|taint|untaint|state (?:mv|rm|push))\b/,
   'docker-compose': /^(?:up|down|build|create|run|rm|start|stop|restart|pull|push)\b/,
+  vercel: /^(?:deploy|remove|rm|rollback|teardown|link|--prod)\b|\b(?:domains|env|alias|dns|project|teams?) (?:add|rm|remove|create|delete|link|set|invite)\b|\benv pull\b/,
 };
 DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
 const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file))$/;
@@ -248,6 +249,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'terraform':
     case 'tofu':
     case 'docker-compose':
+    case 'vercel':
       return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
         && DEPLOY_WRITES[exe].test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
     default: return false;
