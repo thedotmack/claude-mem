@@ -587,6 +587,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_DREX_API_KEY: string;
   CLAUDE_MEM_DREX_MODEL: string;
   CLAUDE_MEM_DREX_BASE_URL: string;
+  CLAUDE_MEM_TYPESAFE_API_KEY: string;
+  CLAUDE_MEM_TYPESAFE_BASE_URL: string;
   CLAUDE_MEM_DECISION_PROVIDER: string;
   CLAUDE_MEM_DECISION_API_KEY: string;
   CLAUDE_MEM_DECISION_MODEL: string;
@@ -1017,10 +1019,12 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WORK_VIEW_SHARED_STATE: '', // Off until explicitly configured. A pinned 'false' remains an opt-out.
     CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: '', // '' uses OpenRouter only when it is the primary provider; claude/openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
     CLAUDE_MEM_WORK_VIEW_COPY_MODEL: '', // Optional model override for generated My Work copy; empty uses the selected provider's configured model
-    CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: '', // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
+    CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: '', // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY; 'typesafe' = Jev on TypeSafe's own API with CLAUDE_MEM_TYPESAFE_API_KEY
     CLAUDE_MEM_DREX_API_KEY: '', // Drex key from console.nace.ai; used when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER or CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is 'drex'
     CLAUDE_MEM_DREX_MODEL: 'drex-latest', // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
     CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
+    CLAUDE_MEM_TYPESAFE_API_KEY: '', // TypeSafe key from console.typesafe.ai; used when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'typesafe'
+    CLAUDE_MEM_TYPESAFE_BASE_URL: '', // Empty = https://api.typesafe.ai/v1
     CLAUDE_MEM_DECISION_PROVIDER: '', // drex, jev, gemini, openai-logprobs (alias local)
     CLAUDE_MEM_DECISION_API_KEY: '', // Sent only to the provider named above
     CLAUDE_MEM_DECISION_MODEL: '',

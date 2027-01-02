@@ -10,6 +10,8 @@ export const MAX_CANDIDATE_REQUESTS: number;
 export const MAX_DECISION_BODY_BYTES: number;
 export const JEV_MODEL: string;
 export const OPENROUTER_DECISIONS_URL: string;
+export const TYPESAFE_BASE_URL: string;
+export const TYPESAFE_JEV_MODEL: string;
 export const DREX_BASE_URL: string;
 export const DREX_MODEL: string;
 export const DREX_CLIENT_NAME: string;
@@ -32,7 +34,7 @@ export type JudgeBand = 'join' | 'suggest' | 'new';
 export interface JudgeVerdict extends JudgePick { judge: string; band: JudgeBand; rejected?: string }
 export interface RequestJudge { name: string; thresholds?: JudgeThresholds; judge(conversation: JudgedConversation, openRequests: JudgedRequest[]): Promise<JudgePick | null> }
 export interface JevAnswer { answers: Record<string, any>; model?: string; usage?: unknown }
-/** A decision model's client: Jev (CMEM Pro gateway or OpenRouter) or Drex (console.nace.ai); `label` starts its error messages. */
+/** A decision model's client: Jev (CMEM Pro gateway, OpenRouter or api.typesafe.ai) or Drex (console.nace.ai); `label` starts its error messages. */
 export interface JevClient { name: 'jev' | 'drex'; label?: 'Jev' | 'Drex'; url: string; model: string; thresholds?: JudgeThresholds; decide(state: unknown, questions: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<JevAnswer> }
 export type DecisionClient = JevClient;
 
@@ -45,7 +47,9 @@ export function jevClient(options: { url: string; apiKey: string; model?: string
 export function drexClientHeader(version?: string): string;
 export function drexClient(options: { apiKey: string; baseUrl?: string; model?: string; fetchImpl?: typeof fetch; version?: string }): DecisionClient;
 export function drexClientFromSettings(settings: object | null | undefined, options?: { fetchImpl?: typeof fetch }): DecisionClient | null;
-/** Drex when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is `drex`, else Jev as jevClientFromSettings gives it. */
+/** Jev on TypeSafe's own API with CLAUDE_MEM_TYPESAFE_API_KEY, whatever the observer provider. */
+export function typesafeJevClientFromSettings(settings: object | null | undefined, options?: { fetchImpl?: typeof fetch }): JevClient | null;
+/** What CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER names (`drex`, or `typesafe` for Jev on TypeSafe's own API), else Jev as jevClientFromSettings gives it. */
 export function decisionClientFromSettings(settings: object | null | undefined, options?: { credential?: (name: string) => string | undefined; fetchImpl?: typeof fetch; persistedBaseUrl?: unknown; env?: NodeJS.ProcessEnv }): DecisionClient | null;
 export function configuredDecisionClient(settingsPath?: string): DecisionClient | null;
 export function jevClientFromSettings(settings: object | null | undefined, options?: { credential?: (name: string) => string | undefined; fetchImpl?: typeof fetch; persistedBaseUrl?: unknown; env?: NodeJS.ProcessEnv }): JevClient | null;

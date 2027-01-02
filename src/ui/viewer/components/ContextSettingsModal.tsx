@@ -162,6 +162,8 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
         'CLAUDE_MEM_DREX_API_KEY',
         'CLAUDE_MEM_DREX_MODEL',
         'CLAUDE_MEM_DREX_BASE_URL',
+        'CLAUDE_MEM_TYPESAFE_API_KEY',
+        'CLAUDE_MEM_TYPESAFE_BASE_URL',
       ],
     },
     {
