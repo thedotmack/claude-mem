@@ -121,6 +121,20 @@ const GENERIC_CAMEL_TOKEN_REGEX = new RegExp([
   `(?<=${ASSIGNMENT_START}${CAMEL_TOKEN_KEY}=${OPTIONAL_QUOTE})${GENERIC_VALUE}(?!\\(|${GENERIC_VALUE_CLASS})`,
 ].join('|'), 'g');
 
+// More names that always hold a secret: `SECRET_KEY` (Django, Flask, MinIO),
+// `PRIVATE_KEY` and the like, hyphenated names (`X-Auth-Token: …`, `client-secret: …`),
+// and `DB_PASS` / `SMTP_PASS` in capitals, since `tests_pass` is no password.
+// A key's value can be the path of its file, which is kept. So is a bare word after
+// a space, unless it has a digit: that is a type or a call (`private_key: RSAPrivateKey`).
+const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-]){0,8}(?:[Ss]ecret|SECRET|[Aa]ccess|ACCESS|[Pp]rivate|PRIVATE|[Ee]ncryption|ENCRYPTION|[Ss]igning|SIGNING)[_-](?:[Kk]ey|KEY)`;
+const HYPHENATED_TOKEN_NAME = String.raw`(?:[A-Za-z0-9]+-){1,8}(?:[Tt]oken|TOKEN|[Ss]ecret|SECRET)`;
+const PASS_NAME = String.raw`(?:[A-Z0-9]+_){1,8}PASS|(?:[A-Za-z0-9]+_){0,8}(?:PASSPHRASE|[Pp]assphrase)`;
+const MORE_SECRET_NAMES = `(?:${SECRET_KEY_NAME}|${HYPHENATED_TOKEN_NAME}|${PASS_NAME})`;
+const KEY_FILE_VALUE = String.raw`(?![^\s"'\\]*\.(?:pem|key|p8|pk8|json)\b)`;
+const LITERAL_VALUE = `(?:(?<=["'=])|(?=${GENERIC_VALUE_CLASS}*\\d))`;
+const MORE_SECRET_NAMES_REGEX = new RegExp(`${keyedLookbehind(String.raw`\b(?<!-)${MORE_SECRET_NAMES}`)}${KEY_FILE_VALUE}${LITERAL_VALUE}${GENERIC_VALUE}(?!\\(|${GENERIC_VALUE_CLASS})`, 'g');
+const WHOLE_MORE_SECRET_NAME = new RegExp(`^${MORE_SECRET_NAMES}$`);
+
 // The worker scans tool I/O as JSON.stringify(...) (worker/http/shared.ts), so a
 // newline, tab or carriage return right before a key arrives as the two
 // characters `\n`, `\t` or `\r`. The letter is a word character, so a pattern
@@ -216,7 +230,7 @@ const PREFILTER_INFISICAL = /st\.[0-9a-f]{8}-[0-9a-f]{4}-/;
 const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
 const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
 const PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
-const PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]?key/i;
+const PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]?key|(?:access|private|encryption|signing)[_-]key|_pass|passphrase/i;
 const PREFILTER_AUTHORIZATION = /authorization/i;
 const PREFILTER_BEARER = /bearer/i;
 const PREFILTER_BASIC = /basic/i;
@@ -826,6 +840,7 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'generic_password', regex: genericBuiltinRegex(keyedLookbehind(String.raw`\b(?:\w*_?(?:password|passwd)|\w+_pwd)`)) },
   { name: 'generic_token',    regex: GENERIC_TOKEN_REGEX },
   { name: 'generic_token',    regex: GENERIC_CAMEL_TOKEN_REGEX },
+  { name: 'generic_token',    regex: MORE_SECRET_NAMES_REGEX },
   { name: 'bearer_token',     regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Bearer${BOUNDED_SPACE})`) },
   // `Authorization: Basic …` carries base64(user:password), a password anyone
   // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
@@ -1315,7 +1330,7 @@ export function redactedLogPreview(text: string, maxCharacters: number): string 
 const GENERIC_PASSWORD_KEY = /(?:password|passwd)$|\w_pwd$/i;
 const GENERIC_TOKEN_KEY = /(?:^|_)(?:secret|token|api_?key)$|^xi?-api-key$/i;
 // The same names in camelCase (`accessToken`, `clientSecret`, `openaiApiKey`).
-const GENERIC_CAMEL_TOKEN_KEY = /[A-Za-z0-9](?:Secret|Token|A(?:pi|PI)Key)$/;
+const GENERIC_CAMEL_TOKEN_KEY = new RegExp(String.raw`[A-Za-z0-9](?:Secret|Token|A(?:pi|PI)Key)$|${WHOLE_MORE_SECRET_NAME.source}|^(?:[A-Za-z0-9]*S|s)ecretKey$`);
 const WHOLE_GENERIC_VALUE = new RegExp(`^${GENERIC_VALUE_CLASS}{8,}$`);
 
 function genericMarkerForKeyedValue(key: string, value: string, config: RedactionConfig): string | null {
