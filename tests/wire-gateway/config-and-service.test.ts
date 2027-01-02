@@ -157,6 +157,13 @@ describe('wire gateway OS service definitions', () => {
     expect(buildSystemdUnit({ ...command, host: 'a"b\\c' })).toContain('Environment="CLAUDE_MEM_WIRE_GATEWAY_HOST=a\\"b\\\\c"');
   });
 
+  it('systemd user unit names its working directory without quotes, which systemd refuses there', () => {
+    expect(buildSystemdUnit({ ...command, dataDir: '/home/me/mem data' })).toContain('\nWorkingDirectory=/home/me/mem data\n');
+    const percent = buildSystemdUnit({ ...command, dataDir: '/home/me/100%h' });
+    expect(percent).toContain('\nWorkingDirectory=/home/me/100%%h\n');
+    expect(percent).toContain('Environment="CLAUDE_MEM_DATA_DIR=/home/me/100%%h"');
+  });
+
   it('schtasks creates an ONLOGON task that sets CLAUDE_MEM_DATA_DIR before starting Bun', () => {
     const args = buildSchtasksCreateArguments({ ...command, dataDir: 'C:\\Users\\me\\mem data' });
     expect(args.slice(0, 4)).toEqual(['/Create', '/F', '/SC', 'ONLOGON']);
