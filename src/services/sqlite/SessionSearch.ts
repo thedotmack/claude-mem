@@ -165,9 +165,9 @@ export const SESSION_SUMMARIES_FTS_TRIGGERS_SQL = `
   END;
 `;
 
-// Keep the query tokenizer identical to both persistent memory indexes, including unicode61's default
-// remove_diacritics=1 behavior. No schema migration is needed: existing indexes already use this default.
-const MEMORY_FTS_TOKENIZER = 'unicode61';
+// Keep the query tokenizer identical to both persistent memory indexes. unicode61's default leaves a letter with
+// two marks (Vietnamese ệ) as it is, so `viet` missed `việt`; mode 2 folds it, as the transcript indexes do.
+const MEMORY_FTS_TOKENIZER = 'unicode61 remove_diacritics 2';
 
 type AnyTermFtsTable = 'observations_fts' | 'session_summaries_fts';
 
@@ -260,8 +260,14 @@ export class SessionSearch {
     return status === 'ready' ? searchToolUses(this.db, query, options) : emptyDeepResult(status);
   }
 
+  /** The memory indexes that fold text as queries do. One that an older version built with another tokenizer is not listed. */
+  private currentFtsTables(): TableNameRow[] {
+    return this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%_fts' AND instr(sql, ?) > 0")
+      .all(`tokenize='${MEMORY_FTS_TOKENIZER}'`) as TableNameRow[];
+  }
+
   private ensureFTSTables(): void {
-    const tables = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%_fts'").all() as TableNameRow[];
+    const tables = this.currentFtsTables();
     const hasObservationsFTS = tables.some(t => t.name === 'observations_fts');
     const hasSummariesFTS = tables.some(t => t.name === 'session_summaries_fts');
 
@@ -298,9 +304,11 @@ export class SessionSearch {
         checkAndRaiseSchemaWriterStampInTransaction(this.db, LATEST_SCHEMA_VERSION);
         // Another connection may have completed setup after the initial read.
         // Hold the writer reservation while deciding which indexes we own.
-        const currentTables = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%_fts'").all() as TableNameRow[];
+        const currentTables = this.currentFtsTables();
         const createObservations = !currentTables.some(t => t.name === 'observations_fts');
         const createSummaries = !currentTables.some(t => t.name === 'session_summaries_fts');
+        if (createObservations) this.db.run('DROP TABLE IF EXISTS observations_fts');
+        if (createSummaries) this.db.run('DROP TABLE IF EXISTS session_summaries_fts');
         // Recreate triggers only for indexes that already exist, converging
         // each one first: rows written while the triggers were gone are absent
         // from the index, and the _ad/_au triggers would fail every
@@ -688,7 +696,7 @@ export class SessionSearch {
   /**
    * A document-frequency reader for one query: `(word) => rows holding it`, plus the row count. Null when the
    * vocabulary is unavailable. The lookup accepts the exact indexed spelling; JavaScript Unicode folding
-   * differs from unicode61 for Greek accents/final sigma, Cyrillic breve and compound Latin accents.
+   * differs from unicode61 for Greek accents/final sigma and Cyrillic breve.
    */
   private termDocFrequency(ftsTable: AnyTermFtsTable): DocFrequency | null {
     if (!this.vocabLookups.has(ftsTable)) {
@@ -729,7 +737,7 @@ export class SessionSearch {
 
   /**
    * Read the words SQLite actually indexes, in their original order. NFD accent stripping is not unicode61:
-   * it keeps non-Latin accents, folds final sigma, and preserves compound Latin accents in its default mode.
+   * it keeps non-Latin accents and folds final sigma.
    * The one-document contentless index lives only in this connection's temp schema, including on read-only
    * database opens. Clear it after every query so neither indexed query words nor content accumulate.
    */
