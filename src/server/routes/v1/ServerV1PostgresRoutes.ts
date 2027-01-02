@@ -906,10 +906,11 @@ export class ServerV1PostgresRoutes implements RouteHandler {
     }));
 
     // POST /v1/sessions/:id/end — set ended_at (idempotent), enqueue a
-    // session-summary generation job. Re-ending the same session is a no-op
-    // because the (team_id, project_id, source_type='session_summary',
-    // source_id) UNIQUE constraint on observation_generation_jobs prevents
-    // duplicate rows; the existing row is returned.
+    // session-summary generation job. Re-ending the same session returns the
+    // existing row, because the (team_id, project_id,
+    // source_type='session_summary', source_id) UNIQUE constraint on
+    // observation_generation_jobs prevents duplicate rows. A finished row is
+    // queued again only when the session has events saved since.
     app.post('/v1/sessions/:id/end', writeAuth, this.asyncHandler(async (req, res) => {
       const teamId = this.requireTeamId(req, res);
       if (!teamId) return;
