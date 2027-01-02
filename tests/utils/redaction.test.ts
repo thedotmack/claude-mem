@@ -2306,6 +2306,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'slack_token', input: 'xoxb-' + '1'.repeat(12) + ' xapp-' + '2'.repeat(12) },
     { name: 'sourcegraph_token', input: 'sg' + 'p_' + 'a'.repeat(40) + ' sl' + 'k_' + 'b'.repeat(64) },
     { name: 'telegram_bot_token', input: '123456789:A' + 'a'.repeat(34) },
+    { name: 'discord_bot_token', input: 'M4' + 'a'.repeat(22) + '.' + 'b'.repeat(6) + '.' + 'c'.repeat(27) },
     { name: 'jwt', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' },
     { name: 'langsmith_key', input: 'ls' + 'v2_sk_' + 'a'.repeat(32) + '_' + 'b'.repeat(10) },
     { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
