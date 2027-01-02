@@ -374,6 +374,7 @@ const SECRET_PATTERNS = [
   /(?<=\\{0,3}"auth\\{0,3}"\s{0,8}:\s{0,8}\\{0,3}")(?=[A-Za-z0-9+\/]*[0-9=]|[A-Za-z+\/]{24})[A-Za-z0-9+\/]{12,}={0,2}(?=\\{0,3}")/g, // registry logins in ~/.docker/config.json
   /(?<=\\[nrt]|\b)x(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g,        // Brevo API and SMTP keys
   /(?<=\\[nrt]|\b)AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g, // age encryption secret keys
+  /(?<=(?:PrivateKey|PresharedKey)(?:\\{0,3}["'])?\s{0,8}[=:]\s{0,8}(?:\\{0,3}["'])?)[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])/gi, // keys in WireGuard configs
   /(?<=\\[nrt]|\b)do[opr]_v1_[a-f0-9]{64}\b/g,                                  // DigitalOcean access/OAuth/refresh tokens
   /(?<=\\[nrt]|\b)shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g,                       // Shopify admin/app/shared-secret tokens
   /(?<=\\[nrt]|\b)CCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g,               // CircleCI personal API tokens

@@ -89,6 +89,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `docker_config_auth` | The `"auth": "…"` registry login in `~/.docker/config.json` and pull secrets (base64 of `user:password`) |
 | `brevo_key` | `xkeysib-…` and `xsmtpsib-…` Brevo (Sendinblue) API and SMTP keys (64 hex + `-` + 16 alphanumerics) |
 | `age_secret_key` | `AGE-SECRET-KEY-1…` age secret keys (58 trailing chars). Public `age1…` recipients are kept |
+| `wireguard_key` | The `PrivateKey = …` and `PresharedKey = …` of a WireGuard config. Public keys are kept |
 | `digitalocean_token` | `dop_v1_…`, `doo_v1_…`, `dor_v1_…` DigitalOcean personal access, OAuth and refresh tokens (64 hex chars) |
 | `shopify_token` | `shpat_…`, `shpca_…`, `shppa_…`, `shpss_…` Shopify access tokens and shared secrets (32 hex chars) |
 | `circleci_token` | `CCIPAT_…` CircleCI personal API tokens (22 chars + `_` + 40 hex) |
