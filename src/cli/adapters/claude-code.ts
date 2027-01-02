@@ -48,6 +48,25 @@ const failedToolResponse = (r: Record<string, unknown>): { is_error: true; error
   r.hook_event_name === 'PostToolUseFailure' ? { is_error: true, error: r.error, is_interrupt: r.is_interrupt === true } : undefined;
 
 /**
+ * Grok Build sends a command's output as an array of byte values, with the same
+ * text beside it in `output_for_prompt`. Keep the text only: redaction cannot
+ * read the bytes. A result over its size limit arrives as JSON text cut inside
+ * that array, so there the text is decoded from the whole values that did arrive.
+ */
+const withGrokOutputText = (response: unknown): unknown => {
+  if (typeof response === 'string') {
+    const bytes = /^\{.*?"output":\[([\d,]+)/s.exec(response)?.[1];
+    return bytes && response.endsWith(' [truncated]')
+      ? { type: 'Bash', output: Buffer.from(bytes.split(',').slice(0, -1).map(Number)).toString('utf8'), truncated: true }
+      : response;
+  }
+  const result = response as Record<string, unknown> | null | undefined;
+  if (result?.type !== 'Bash' || !Array.isArray(result.output) || typeof result.output_for_prompt !== 'string') return response;
+  const { output_for_prompt: output, output_delta, ...rest } = result;
+  return { ...rest, output };
+};
+
+/**
  * Read Qwen Code's `submitted_prompt` into the three states the handler needs.
  *
  * The distinction that matters is presence, not truthiness: an absent field
@@ -101,7 +120,7 @@ export const claudeCodeAdapter: PlatformAdapter = {
       submittedPrompt: normalizeSubmittedPrompt(r),
       toolName,
       toolInput: withGrokReadPath(toolName, firstDefined(r.tool_input, r.toolInput)),
-      toolResponse: withPersistedOutputTail(firstDefined(r.tool_response, r.toolResponse, r.toolResult)) ?? failedToolResponse(r),
+      toolResponse: withPersistedOutputTail(withGrokOutputText(firstDefined(r.tool_response, r.toolResponse, r.toolResult))) ?? failedToolResponse(r),
       toolUseId: firstFilledString(r.tool_use_id, r.toolUseId),
       transcriptPath: firstFilledString(r.transcript_path, r.transcriptPath),
       // The session's current prompt, also on a subagent's events. The prompt's transcript row carries it as promptId.
