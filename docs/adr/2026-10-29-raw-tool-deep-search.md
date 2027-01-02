@@ -2,7 +2,7 @@
 
 ## Scope
 
-Implements the local SQLite slice of [plan-12](../../plans/12-provider-and-extensibility-roadmap.md),
+Implements the local SQLite slice of [plan-12](https://github.com/thedotmack/claude-mem/blob/b80b29bc49d08a71312f44b8feacb2e7585edff4/plans/12-provider-and-extensibility-roadmap.md),
 tracked by [#2785](https://github.com/thedotmack/claude-mem/issues/2785#issuecomment-5647109577).
 Based on main `8e91e3abb0f4536d374095193c18d72fa9d92b05` (15.4.0).
 This is a feature, not a claim that the complete provider/server roadmap is done.
