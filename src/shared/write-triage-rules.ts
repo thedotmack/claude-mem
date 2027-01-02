@@ -84,9 +84,10 @@ const DEPLOY_WRITES: Record<string, RegExp> = {
   helm: /^(?:install|upgrade|uninstall|rollback)\b/,
   terraform: /^(?:apply|destroy|import|init|taint|untaint|state (?:mv|rm|push))\b/,
   'docker-compose': /^(?:up|down|build|create|run|rm|start|stop|restart|pull|push)\b/,
+  pulumi: /^(?:up|destroy|refresh|import|config (?:set|rm|unset))\b/,
 };
 DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
-const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file))$/;
+const DEPLOY_VALUE_FLAGS = /^(?:-[nfs]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file|stack))$/;
 
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
@@ -247,6 +248,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'helm':
     case 'terraform':
     case 'tofu':
+    case 'pulumi':
     case 'docker-compose':
       return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
         && DEPLOY_WRITES[exe].test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
