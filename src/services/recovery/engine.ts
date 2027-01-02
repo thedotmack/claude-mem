@@ -3,6 +3,7 @@ import { DATA_DIR } from '../../shared/paths.js';
 import { parseWorkStateWriteArgs } from '../../shared/work-state-batch.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
+import { redactJsonStrings } from '../../utils/redaction.js';
 import type { WorkStateFields } from '../sqlite/work-state.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { isMyFocusList } from '../work-view/my-focus.mjs';
@@ -119,7 +120,8 @@ async function evaluateCandidateItem(
     return makeSkipOutcome(candidate, itemIndex, 'digest_mismatch', `Source payload changed since previous recovery for ${sourceKey}`);
   }
 
-  let fields = item.fields;
+  // The worker redacts a live write before it stores it, and this entry syncs and is shown just the same.
+  let fields = redactJsonStrings(item.fields);
   const closeId = fields[WORK_STATE_CLOSE_TASK_ID_FIELD];
   if (closeId !== undefined) {
     // Row ids are local. Neither another checkout nor a row allocated by replay proves the target.
