@@ -296,6 +296,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   netlify_token: (t) => t.includes('nfp_') || t.includes('nfc_') || t.includes('nfo_'),
   vercel_token: (t) => t.includes('vc') && t.includes('_'),
+  render_key: (t) => t.includes('rnd_'),
   tailscale_key: (t) => t.includes('tskey-'),
   fly_token: (t) => t.includes('fo1_') || t.includes('fm1') || t.includes('fm2_'),
   groq_key: (t) => t.includes('gsk_'),
@@ -651,6 +652,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // VERCEL_TOKEN lines and `vercel --token …` commands print. Vercel gives no
   // length, so the floor is the 24 characters its tokens without a prefix have.
   { name: 'vercel_token', regex: /\bvc[ipark]_[A-Za-z0-9]{24,}(?!\w)/g },
+  // Render API keys: `rnd_` + 28 alphanumerics
+  // (https://render.com/docs/api-keys), which RENDER_API_KEY lines, `render
+  // --api-key …` commands and Compose files print. The prefix is distinctive,
+  // so no surrounding anchor is needed.
+  { name: 'render_key', regex: /\brnd_[A-Za-z0-9]{28}(?!\w)/g },
   // Tailscale keys: the type, an id and the secret, as in
   // `tskey-auth-<id>-<secret>`
   // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
