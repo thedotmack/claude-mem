@@ -98,6 +98,11 @@ const AFTER_PLAN: SetupStep[] = ['finish-setup', 'import', 'launch', 'workspace'
 /** The scan is behind the person: it finished, or they chose to skip it after it stopped. */
 export const scanPassed = (state: Pick<SetupFlowState, 'scanComplete' | 'scanSkipped'>) => state.scanComplete || state.scanSkipped
 
+/** Direct escape hatch from a stalled, failed, or unreachable scan straight to plan selection. */
+export function skipScanToChoice(state: SetupFlowState): SetupFlowState {
+  return { ...state, scanSkipped: true, revealContinued: true }
+}
+
 /**
  * Whether a finished scan moves the page on to the Reveal by itself: the same rule as before Phase 8, so the Reveal
  * opens (and its setup telemetry goes out) the moment the worker reports the scan done. Not when the person came Back

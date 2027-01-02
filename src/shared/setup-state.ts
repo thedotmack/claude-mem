@@ -61,6 +61,10 @@ export interface SetupStateView extends Omit<SetupStateFile, 'checkout'> {
   checkout: SetupCheckoutServed | null;
   /** This machine already has a CMEM Pro configuration: On The Go is pre-selected and checkout is skipped. */
   alreadyPro: boolean;
+  /** True when a personal read-only remote MCP token is stored locally (never exposes the token itself). */
+  hasMcpToken?: boolean;
+  /** True when this machine is configured as a TeamBrain seat-only member (OAuth only, no static MCP token). */
+  teambrainSeat?: boolean;
   /**
    * The observer already writes memories on cmem.ai (hasHostedObserver), the hosted half of `alreadyPro`. Work View's
    * hosted offer leaves these people out. Older workers do not send it.
@@ -214,4 +218,9 @@ export function hasProConfiguration(settings: Record<string, unknown>): boolean 
   const cloudSync = ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
     .every((key) => filled(settings[key]));
   return proObserver || cloudSync;
+}
+
+/** Whether a read-only remote MCP bearer token is stored locally in settings.json. */
+export function hasRemoteMcpToken(settings: Record<string, unknown>): boolean {
+  return filled(settings.CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN);
 }

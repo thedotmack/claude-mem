@@ -447,6 +447,35 @@
 /* The guide link is a 44px target (E8). */
 .connection-guide { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; font-size: 16px; }
 .connection-guide svg { width: 16px; height: 16px; }
+/* Wave 2B Finish Setup cards: 1-click auto-connect coding agents, TeamBrain OAuth, and Claude.ai/ChatGPT handoff. */
+.finish-auto-connect, .finish-teambrain-connect, .finish-cloud-connect { margin-bottom: 16px; padding: 16px 18px; border: 1px solid #c8cdf1; border-radius: 14px; background: #f6f7fe; }
+.finish-cloud-connect { margin-top: 16px; margin-bottom: 0; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; border-color: var(--line); background: #fff; }
+.finish-cloud-marks { display: flex; align-items: center; gap: 8px; }
+.finish-cloud-marks .tool-mark { width: 34px; height: 34px; }
+.finish-cloud-marks .tool-mark img { width: 28px; height: 28px; }
+.finish-cloud-copy h2, .finish-teambrain-connect h2 { margin: 0; font-size: 18px; font-weight: 650; }
+.finish-cloud-copy p, .finish-teambrain-connect p { margin: 4px 0 0; color: var(--muted); font-size: 15px; line-height: 1.45; }
+.finish-connect-link { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 16px; border-radius: 12px; font-size: 16px; font-weight: 550; text-decoration: none; white-space: nowrap; }
+.finish-connect-link svg { width: 16px; height: 16px; }
+.finish-teambrain-connect .finish-connect-link { margin-top: 12px; }
+.finish-auto-connect-master { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; cursor: pointer; font-size: 17px; }
+.finish-auto-connect-master input { width: 22px; height: 22px; margin: 2px 0 0; flex: none; accent-color: var(--violet); }
+.finish-auto-connect-master strong { display: block; font-size: 18px; font-weight: 650; }
+.finish-auto-connect-master small { display: block; margin-top: 2px; color: var(--muted); font-size: 14px; font-weight: 400; line-height: 1.4; }
+.finish-auto-connect-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.finish-auto-connect-item { border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 8px 12px; }
+.finish-auto-connect-row { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; font-size: 16px; font-weight: 550; }
+.finish-auto-connect-row input { width: 20px; height: 20px; flex: none; accent-color: var(--violet); }
+.finish-auto-connect-row .tool-mark { width: 28px; height: 28px; }
+.finish-auto-connect-name { flex: 1; }
+.finish-receipt { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 550; }
+.finish-receipt svg { width: 15px; height: 15px; }
+.finish-receipt-ok { color: #166534; }
+.finish-receipt-warn { color: #9a3412; }
+.finish-receipt-fallback { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.finish-receipt-reason { margin: 0 0 6px; color: var(--muted); font-size: 14px; }
+.finish-auto-connect-actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+@media (max-width: 720px) { .finish-cloud-connect { grid-template-columns: 1fr; } }
 .history-panel { padding: 24px 24px 22px; }
 .history-panel h2 { font-size: 21px; font-weight: 650; letter-spacing: -.015em; }
 .history-panel > p { margin-top: 8px; color: var(--muted); font-size: 16px; line-height: 1.5; }

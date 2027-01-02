@@ -64,7 +64,9 @@ import type { SetupScan, SetupScanState } from '../../../prompt-import/setup-sca
 import { readHistoryCounts, type HistoryImport } from '../../../setup/history-import.js';
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
 import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
-import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, isValidCheckoutUrl, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
+import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, hasRemoteMcpToken, isValidCheckoutUrl, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
+import { isValidLoopbackHost, LOOPBACK_STATE_RE, PAIRING_ID_RE, validateLoopbackCallback } from '../../../../npx-cli/install/loopback-pkce.js';
+import { connectDetectedRemoteAgents, type RemoteMcpConnectOptions } from '../../../integrations/remote-mcp-config.js';
 import { hasTeamBrainSeat } from '../../../../shared/teambrain.js';
 import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
@@ -134,6 +136,7 @@ export const requireWorkViewReadOrigin = workViewReadOrigin('Sharing is availabl
 const requireWorkViewDataReadOrigin = workViewReadOrigin('The work view is available only from the local work viewer.');
 const requireSetupTelemetryReadOrigin = workViewReadOrigin('Sharing is available only from the local work viewer.', isCrossSiteOrForeignOrigin);
 const requireSetupPageReadOrigin = workViewReadOrigin('The device code is available only from the local setup page.', isCrossSiteOrForeignOrigin);
+const requireSetupLoopbackOrigin = workViewReadOrigin('Setup loopback is available only on this computer.', isForeignBrowserRead);
 
 const ruleBody = z.object({
   action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion', 'merge']),
@@ -316,6 +319,12 @@ interface WorkViewOptions {
   reviewPath?: string;
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
+  /** Independent SSE comment keepalive interval (ms); defaults to 15000. */
+  keepaliveIntervalMs?: number;
+  /** Max time GET /api/setup/callback waits for POST /api/setup/loopback/ack (ms); defaults to 10000. */
+  loopbackAckTimeoutMs?: number;
+  /** Optional override for remote MCP config file paths (used by tests). */
+  remoteMcpOptions?: Pick<RemoteMcpConnectOptions, 'homeDir' | 'env' | 'platform' | 'mcpUrl'>;
   getLocalDeviceId?: () => string;
   humanCopy?: HumanCopyWorker | null;
   /** Runs owner-goals and request-progress when something is due. Omitted: on for the default ledger only. */
@@ -466,6 +475,40 @@ const setupCompleteBody = z.object({
   telemetry: z.unknown().optional(),
 }).strict();
 const setupImportBody = z.object({}).strict();
+// Strictly forbid pairing_secret / code_verifier from ever reaching the worker over HTTP.
+const setupLoopbackRegisterBody = z.object({
+  pairingId: z.string().regex(PAIRING_ID_RE),
+  loopbackState: z.string().regex(LOOPBACK_STATE_RE),
+}).strict();
+const setupLoopbackAckBody = z.object({
+  pairingId: z.string().regex(PAIRING_ID_RE),
+  ok: z.boolean(),
+}).strict();
+const setupRemoteAgentsBody = z.object({
+  agents: z.array(z.string().min(1).max(80)).min(1).max(40),
+}).strict();
+
+const LOOPBACK_CALLBACK_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'";
+const LOOPBACK_WAIT_MAX_MS = 20_000;
+const LOOPBACK_WAIT_MIN_MS = 50;
+const LOOPBACK_ACK_DEFAULT_TIMEOUT_MS = 10_000;
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function renderLoopbackCallbackErrorHtml(title: string, detail: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:64px auto;padding:0 20px;color:#111827;line-height:1.5}h1{font-size:20px;margin:0 0 12px}p{font-size:15px;color:#374151;margin:0 0 12px}</style></head><body><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></body></html>`;
+}
+
+interface ActiveLoopbackRegistration {
+  pairingId: string;
+  loopbackState: string;
+  receivedCode: string | null;
+  waiters: Set<(delivery: { pairingId: string; code: string } | null) => void>;
+  ackWaiters: Set<(ok: boolean) => void>;
+  acked: boolean | null;
+}
 
 type HumanCopyProvider = ReturnType<typeof chatCompletionsHumanCopyProvider> & {
   configKey?: string;
@@ -627,12 +670,17 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private keepalive: ReturnType<typeof setInterval> | null = null;
   private lastSnapshotSource: { source: WorkViewSnapshot['source']; at: number } | null = null;
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
   private pollIntervalMs: number;
   private heartbeatIntervalMs: number;
+  private keepaliveIntervalMs: number;
+  private loopbackAckTimeoutMs: number;
+  private remoteMcpOptions: WorkViewOptions['remoteMcpOptions'];
+  private loopbackRegistration: ActiveLoopbackRegistration | null = null;
   private getLocalDeviceId: () => string;
   private humanCopy: HumanCopyWorker | null;
   private autoRefresh: AutoRefreshWorker | null;
@@ -670,6 +718,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.conversationContinuationRunner = options.conversationContinuationRunner ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15000;
+    this.keepaliveIntervalMs = options.keepaliveIntervalMs ?? 15000;
+    this.loopbackAckTimeoutMs = options.loopbackAckTimeoutMs ?? LOOPBACK_ACK_DEFAULT_TIMEOUT_MS;
+    this.remoteMcpOptions = options.remoteMcpOptions;
     this.getLocalDeviceId = options.getLocalDeviceId ?? (() => '');
     const ledgerDir = options.ledgerDir === undefined ? join(DATA_DIR, 'work-view') : options.ledgerDir;
     this.ledgerDir = ledgerDir;
@@ -1082,13 +1133,46 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // Finish Setup's "Stop import": the same guards. It only ends a run; the person's own POST above starts one again.
     app.post('/api/setup/import/stop', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupImportBody), this.wrapHandler(this.stopHistoryImport));
     app.post('/api/setup/complete', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupCompleteBody), this.wrapHandler(this.completeSetup));
+    // Wave 2B 1-click localhost loopback + PKCE device connect (zero secrets ever stored in worker RAM).
+    app.post('/api/setup/loopback', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupLoopbackRegisterBody), this.wrapHandler(this.registerSetupLoopback));
+    app.delete('/api/setup/loopback', workViewLoopbackOnly, requireSetupLoopbackOrigin, this.wrapHandler(this.deleteSetupLoopback));
+    app.get('/api/setup/loopback/wait', workViewLoopbackOnly, requireSetupLoopbackOrigin, this.wrapHandler(this.waitSetupLoopback));
+    app.post('/api/setup/loopback/ack', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupLoopbackAckBody), this.wrapHandler(this.ackSetupLoopback));
+    app.get(
+      '/api/setup/callback',
+      (_req, res, next) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Frame-Options', 'DENY');
+        next();
+      },
+      workViewLoopbackOnly,
+      this.wrapHandler(this.handleSetupLoopbackCallback),
+    );
+    // Wave 2B 0-click auto-connect detected local coding agents using local read-only CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN.
+    app.post('/api/setup/remote-agents', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupRemoteAgentsBody), this.wrapHandler(this.connectRemoteAgents));
   }
 
-  private setupStateView(state: SetupStateFile = readSetupState(this.setupStatePath)): SetupStateView & { teambrainSeat?: boolean } {
+  private setupStateView(state: SetupStateFile = readSetupState(this.setupStatePath)): SetupStateView {
     const settings = SettingsDefaultsManager.loadFromFile(this.settingsPath, true, { readOnly: true }) as unknown as Record<string, unknown>;
     const historyImport = this.historyImport?.state() ?? null;
     const { history, memorySynced } = this.localMemoryFacts();
-    return { ...state, install: redactSetupInstall(state.install), checkout: redactSetupCheckout(state.checkout), alreadyPro: hasProConfiguration(settings), hostedObserver: hasHostedObserver(settings), ...(hasTeamBrainSeat(settings) ? { teambrainSeat: true } : {}), history, memorySynced, historyImport, backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true, failOnUnreadableRefresh: false }) };
+    const isSeat = hasTeamBrainSeat(settings);
+    const hasMcp = !isSeat && hasRemoteMcpToken(settings);
+    return {
+      ...state,
+      install: redactSetupInstall(state.install),
+      checkout: redactSetupCheckout(state.checkout),
+      alreadyPro: hasProConfiguration(settings),
+      hostedObserver: hasHostedObserver(settings),
+      ...(hasMcp ? { hasMcpToken: true } : {}),
+      ...(isSeat ? { teambrainSeat: true } : {}),
+      history,
+      memorySynced,
+      historyImport,
+      backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true, failOnUnreadableRefresh: false }),
+    };
   }
 
   /**
@@ -1358,6 +1442,219 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // Synchronous enqueue after the successful write, before the installer can
     // remove its session marker or restart this worker.
     captureCompletion?.();
+  };
+
+  private clearLoopbackRegistration(): void {
+    const current = this.loopbackRegistration;
+    this.loopbackRegistration = null;
+    if (!current) return;
+    for (const waiter of current.waiters) waiter(null);
+    current.waiters.clear();
+    for (const ackWaiter of current.ackWaiters) ackWaiter(false);
+    current.ackWaiters.clear();
+  }
+
+  /** Registers `{ pairingId, loopbackState }` in worker memory (1 active pairing, zero secrets). */
+  private registerSetupLoopback = (req: Request, res: Response): void => {
+    const { pairingId, loopbackState } = req.body as z.infer<typeof setupLoopbackRegisterBody>;
+    this.clearLoopbackRegistration();
+    this.loopbackRegistration = {
+      pairingId,
+      loopbackState,
+      receivedCode: null,
+      waiters: new Set(),
+      ackWaiters: new Set(),
+      acked: null,
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ registered: true, pairingId });
+  };
+
+  /** Clears the active loopback registration (plan switch, abort, or completion).
+   * When `?pairingId=<hex32>` is given, clears only if that pairing is still active so an older reset never races a newer registration. */
+  private deleteSetupLoopback = (req: Request, res: Response): void => {
+    const requestedPairingId = typeof req.query.pairingId === 'string' ? req.query.pairingId.trim() : '';
+    if (!requestedPairingId || this.loopbackRegistration?.pairingId === requestedPairingId) {
+      this.clearLoopbackRegistration();
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ cleared: true });
+  };
+
+  /** Long-poll (up to 20s) for the installer CLI waiting for `/api/setup/callback` delivery. */
+  private waitSetupLoopback = (req: Request, res: Response): void => {
+    res.setHeader('Cache-Control', 'no-store');
+    const reg = this.loopbackRegistration;
+    const requestedPairing = typeof req.query.pairing === 'string' ? req.query.pairing : undefined;
+    if (!reg || (requestedPairing && requestedPairing !== reg.pairingId)) {
+      res.status(204).end();
+      return;
+    }
+    if (reg.receivedCode) {
+      const code = reg.receivedCode;
+      reg.receivedCode = null;
+      res.json({ pairingId: reg.pairingId, code });
+      return;
+    }
+    const rawTimeout = typeof req.query.timeoutMs === 'string' ? Number(req.query.timeoutMs) : NaN;
+    const timeoutMs = Number.isFinite(rawTimeout)
+      ? Math.min(Math.max(Math.trunc(rawTimeout), LOOPBACK_WAIT_MIN_MS), LOOPBACK_WAIT_MAX_MS)
+      : LOOPBACK_WAIT_MAX_MS;
+
+    let done = false;
+    const finish = (delivery: { pairingId: string; code: string } | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reg.waiters.delete(finish);
+      req.off('close', onClose);
+      if (res.writableEnded || res.destroyed) return;
+      if (delivery) res.json(delivery);
+      else res.status(204).end();
+    };
+    const onClose = (): void => finish(null);
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    timer.unref();
+    reg.waiters.add(finish);
+    req.on('close', onClose);
+  };
+
+  /** Called by the installer after PKCE exchange + poll + settings save completes. */
+  private ackSetupLoopback = (req: Request, res: Response): void => {
+    const { pairingId, ok } = req.body as z.infer<typeof setupLoopbackAckBody>;
+    const reg = this.loopbackRegistration;
+    if (reg && reg.pairingId === pairingId) {
+      reg.acked = ok;
+      for (const ackWaiter of reg.ackWaiters) ackWaiter(ok);
+      reg.ackWaiters.clear();
+      if (ok) {
+        // Consume the active registration once approved so callback URLs cannot be replayed.
+        for (const waiter of reg.waiters) waiter(null);
+        reg.waiters.clear();
+        this.loopbackRegistration = null;
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  };
+
+  /**
+   * Top-level browser navigation target from cmem.ai 1-click device connect.
+   * Enforces loopback IP, strict `Host: 127.0.0.1:<port>`, and constant-time state verification,
+   * forwards `{ pairingId, code }` to the installer CLI, waits up to 10s for ack, and always
+   * responds with `303 See Other` stripping `code`/`state` from the URL bar and browser history.
+   */
+  private handleSetupLoopbackCallback = async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+
+    const sendErrorHtml = (status: number, title: string, detail: string): void => {
+      res.setHeader('Content-Security-Policy', LOOPBACK_CALLBACK_CSP);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(status).send(renderLoopbackCallbackErrorHtml(title, detail));
+    };
+
+    const expectedPort = req.socket?.localPort;
+    if (!expectedPort || !isValidLoopbackHost(req.get('host'), expectedPort)) {
+      sendErrorHtml(403, 'Connection rejected', 'This callback only accepts direct local requests to 127.0.0.1.');
+      return;
+    }
+
+    const receivedPairingId = typeof req.query.pairing === 'string' ? req.query.pairing : undefined;
+    const receivedCode = typeof req.query.code === 'string' ? req.query.code : undefined;
+    const receivedState = typeof req.query.state === 'string' ? req.query.state : undefined;
+
+    const reg = this.loopbackRegistration;
+    if (!reg) {
+      sendErrorHtml(
+        400,
+        'Connection link expired',
+        'No active setup sign-in is waiting on this computer. Return to your Claude-Mem setup tab or enter the 8-character device code instead.',
+      );
+      return;
+    }
+
+    const validation = validateLoopbackCallback({
+      expectedPairingId: reg.pairingId,
+      expectedState: reg.loopbackState,
+      receivedPairingId,
+      receivedState,
+      receivedCode,
+    });
+    if (!validation.ok) {
+      sendErrorHtml(
+        validation.reason === 'invalid_params' ? 400 : 403,
+        'Could not verify connection',
+        'This sign-in link does not match your active Claude-Mem setup. Return to your setup tab or enter the 8-character device code instead.',
+      );
+      return;
+    }
+
+    // Deliver the one-time approval code to the waiting installer CLI (never written to disk).
+    const delivery = { pairingId: validation.pairingId, code: validation.code };
+    if (reg.waiters.size > 0) {
+      for (const waiter of reg.waiters) waiter(delivery);
+      reg.waiters.clear();
+    } else {
+      reg.receivedCode = validation.code;
+    }
+
+    const ackedOk = reg.acked !== null
+      ? reg.acked
+      : await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reg.ackWaiters.delete(finish);
+          req.off('close', onClose);
+          resolve(ok);
+        };
+        const onClose = (): void => finish(false);
+        const timer = setTimeout(() => finish(false), this.loopbackAckTimeoutMs);
+        timer.unref();
+        reg.ackWaiters.add(finish);
+        req.on('close', onClose);
+      });
+
+    if (res.writableEnded || res.destroyed) return;
+    const redirectTarget = ackedOk
+      ? `http://127.0.0.1:${expectedPort}/?setup=1&step=finish-setup&connected=1`
+      : `http://127.0.0.1:${expectedPort}/?setup=1`;
+    res.redirect(303, redirectTarget);
+  };
+
+  /**
+   * Auto-configures the remote CMEM MCP server (`"cmem"`) across requested local coding agents.
+   * Reads `CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN` locally from settings.json — the browser setup UI never sees it.
+   * TeamBrain seat-only accounts never receive unauthenticated remote config writes.
+   */
+  private connectRemoteAgents = (req: Request, res: Response): void => {
+    const { agents } = req.body as z.infer<typeof setupRemoteAgentsBody>;
+    const settings = SettingsDefaultsManager.loadFromFile(this.settingsPath, true, { readOnly: true }) as unknown as Record<string, unknown>;
+    const isSeat = hasTeamBrainSeat(settings) || settings.CLAUDE_MEM_PRO_PLAN === 'teambrain_seat';
+    const rawToken = typeof settings.CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN === 'string'
+      ? settings.CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN.trim()
+      : '';
+    const accountKind = isSeat
+      ? 'teambrain_seat'
+      : settings.CLAUDE_MEM_PRO_PLAN === 'pro'
+        ? 'pro'
+        : settings.CLAUDE_MEM_PRO_PLAN === 'trial'
+          ? 'trial'
+          : 'cloud_sync';
+
+    const results = connectDetectedRemoteAgents({
+      agents,
+      mcpToken: isSeat ? null : (rawToken || null),
+      accountKind,
+      ...this.remoteMcpOptions,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ results });
   };
 
   private broadcast(event: string, value: unknown): void {
@@ -2224,8 +2521,19 @@ export class WorkViewRoutes extends BaseRouteHandler {
         for (const client of this.clients) this.send(client, 'heartbeat', payload);
       }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
     }, this.heartbeatIntervalMs);
-    this.poll?.unref(); this.heartbeat?.unref();
+    if (!this.keepalive) this.keepalive = setInterval(() => {
+      for (const client of this.clients) this.sendComment(client, 'keepalive');
+    }, this.keepaliveIntervalMs);
+    this.poll?.unref(); this.heartbeat?.unref(); this.keepalive?.unref();
   };
+
+  private sendComment(res: Response, comment: string): void {
+    if (res.destroyed || res.writableEnded || res.writableLength > 4 * 1024 * 1024) {
+      this.clients.delete(res); this.overviewClients.delete(res); res.destroy(); return;
+    }
+    try { res.write(`: ${comment}\n\n`); }
+    catch { this.clients.delete(res); this.overviewClients.delete(res); res.destroy(); }
+  }
 
   private send(res: Response, event: string, value: unknown): void {
     if (res.destroyed || res.writableEnded || res.writableLength > 4 * 1024 * 1024) {
@@ -2287,7 +2595,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private stopTimers(): void {
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
-    this.poll = null; this.heartbeat = null;
+    if (this.keepalive) clearInterval(this.keepalive);
+    this.poll = null; this.heartbeat = null; this.keepalive = null;
     this.lastSnapshotSource = null;
   }
 
@@ -2315,6 +2624,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   close(): void {
     this.closed = true;
+    this.clearLoopbackRegistration();
     // Stops every turn and open started from My Work, and refuses new ones (ConversationContinuationRunner.close).
     this.conversationContinuationRunner?.close();
     this.unsubscribeSetupScan?.();

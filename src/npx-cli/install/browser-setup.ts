@@ -14,6 +14,118 @@ import { settingsTarget, type SettingsDocument } from '../../shared/settings-doc
 // budget as READ_TIMEOUT_MS in usage-summary.ts for the installer's other loopback reads.
 /** How long one request to the local worker may take. */
 export const WORKER_REQUEST_TIMEOUT_MS = 5_000;
+/** How long one long-poll call to GET /api/setup/loopback/wait may stay open on the worker. */
+export const LOOPBACK_WAIT_REQUEST_TIMEOUT_MS = 25_000;
+
+export interface SetupLoopbackClientOptions {
+  fetch?: typeof fetch;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+/** Registers `{ pairingId, loopbackState }` with the local worker (never sends `secret` or `codeVerifier`). */
+export async function registerSetupLoopback(
+  workerBaseUrl: string,
+  input: { pairingId: string; loopbackState: string },
+  opts: SetupLoopbackClientOptions = {},
+): Promise<boolean> {
+  const request = opts.fetch ?? fetch;
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? WORKER_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await request(`${workerBaseUrl}/api/setup/loopback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...opts.headers },
+      body: JSON.stringify({ pairingId: input.pairingId, loopbackState: input.loopbackState }),
+      signal,
+    });
+    await response.body?.cancel().catch(() => {});
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Clears the active loopback registration on plan switch, abort, failure, or completion. */
+export async function clearSetupLoopback(
+  workerBaseUrl: string,
+  opts: SetupLoopbackClientOptions & { pairingId?: string } = {},
+): Promise<void> {
+  const request = opts.fetch ?? fetch;
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? WORKER_REQUEST_TIMEOUT_MS);
+  const query = opts.pairingId ? `?pairingId=${encodeURIComponent(opts.pairingId)}` : '';
+  try {
+    const response = await request(`${workerBaseUrl}/api/setup/loopback${query}`, {
+      method: 'DELETE',
+      headers: { ...opts.headers },
+      signal,
+    });
+    await response.body?.cancel().catch(() => {});
+  } catch {
+    // Best-effort cleanup: a stopping or older worker must not break setup teardown.
+  }
+}
+
+/** Long-polls `GET /api/setup/loopback/wait` until the browser callback delivers `{ pairingId, code }` or times out (`null`). */
+export async function waitSetupLoopback(
+  workerBaseUrl: string,
+  pairingId: string,
+  opts: SetupLoopbackClientOptions = {},
+): Promise<{ pairingId: string; code: string } | null> {
+  if (opts.signal?.aborted) return null;
+  const request = opts.fetch ?? fetch;
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort();
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  const timeoutMs = opts.timeoutMs ?? LOOPBACK_WAIT_REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const workerWaitMs = Math.max(50, Math.min(20_000, timeoutMs - 2_000));
+  const query = new URLSearchParams({ pairing: pairingId, timeoutMs: String(workerWaitMs) });
+  try {
+    const response = await request(`${workerBaseUrl}/api/setup/loopback/wait?${query.toString()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { ...opts.headers },
+      signal: controller.signal,
+    });
+    if (response.status === 204 || !response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const body = await response.json().catch(() => null) as { pairingId?: unknown; code?: unknown } | null;
+    if (typeof body?.pairingId === 'string' && typeof body?.code === 'string') {
+      return { pairingId: body.pairingId, code: body.code };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Releases the waiting browser `GET /api/setup/callback` response so it sends `303 See Other` to Finish Setup. */
+export async function ackSetupLoopback(
+  workerBaseUrl: string,
+  input: { pairingId: string; ok: boolean },
+  opts: SetupLoopbackClientOptions = {},
+): Promise<boolean> {
+  const request = opts.fetch ?? fetch;
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? WORKER_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await request(`${workerBaseUrl}/api/setup/loopback/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...opts.headers },
+      body: JSON.stringify({ pairingId: input.pairingId, ok: input.ok }),
+      signal,
+    });
+    await response.body?.cancel().catch(() => {});
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Puts the code (and optional validated live pairing URL) of the pairing the open checkout waits on beside
@@ -42,10 +154,14 @@ export interface BrowserCheckout {
    * page hears it is paid afterwards, so it cannot have started a history import, which the restart would kill.
    */
   onPaid?: () => Promise<void>;
+  /** Acknowledges an active loopback callback after `paid` is reported so the browser redirects cleanly to Finish Setup. */
+  ackLoopback?: (ok: boolean) => Promise<void>;
+  /** Clears any active loopback registration on the local worker (called on plan switch, abort, or completion). */
+  clearLoopback?: () => Promise<void>;
 }
 
 /** What the checkout needs of a pairing (install.ts InstallerOAuthPairing). `expiresAt` is epoch ms. */
-export interface CheckoutPairing { userCode: string; checkoutUrl: string; expiresAt?: number }
+export interface CheckoutPairing { pairingId?: string; userCode: string; checkoutUrl: string; expiresAt?: number }
 
 export function deviceCodeOf(pairing: CheckoutPairing): SetupDeviceCode {
   return { userCode: pairing.userCode, expiresAt: pairing.expiresAt === undefined ? null : new Date(pairing.expiresAt).toISOString() };
@@ -71,11 +187,18 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
   openBrowser: (url: string) => void;
   log: { warn: (message: string) => void };
   failureReason?: () => SetupCheckoutFailure | null;
+  /** Registers the pairing's non-secret `{ pairingId, loopbackState }` with the local worker before waiting. */
+  registerLoopback?: (pairing: P) => Promise<void>;
+  /** Clears the active loopback registration on the local worker on reset, abort, or non-paid exit. */
+  clearLoopback?: (pairingId?: string) => Promise<void>;
   now?: () => number;
 }): BrowserCheckout & { hold: (pairing: P) => void } {
   const now = deps.now ?? Date.now;
   const expired = (pairing: P) => pairing.expiresAt !== undefined && now() >= pairing.expiresAt;
+  const clearLoopbackQuietly = (pairingId?: string): Promise<void> =>
+    Promise.resolve(deps.clearLoopback?.(pairingId)).catch(() => {});
   let held: P | null = null;
+  let activePairingId: string | undefined;
   // A reopen after the held pairing expired starts its replacement here, and the open checkout moves on to it: the
   // old pairing's wait ends at that same expiry.
   let replacement: Promise<P | null> | null = null;
@@ -85,13 +208,24 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
   let running = false;
   return {
     hold: (pairing) => { held = pairing; },
-    reset: () => { held = null; replacement = null; },
+    reset: () => {
+      const priorPairingId = activePairingId ?? held?.pairingId;
+      held = null;
+      activePairingId = undefined;
+      replacement = null;
+      void clearLoopbackQuietly(priorPairingId);
+    },
+    clearLoopback: () => clearLoopbackQuietly(),
     failureReason: deps.failureReason,
     run: async (showCode, signal) => {
       runs++;
       running = true;
       // A replacement left by an earlier run belongs to that run.
       replacement = null;
+      let paid = false;
+      let runPairingId: string | undefined;
+      const onAbort = (): void => { void clearLoopbackQuietly(runPairingId); };
+      signal?.addEventListener('abort', onAbort, { once: true });
       try {
         if (signal?.aborted) { held = null; return false; }
         if (!held || expired(held)) held = await deps.start();
@@ -99,6 +233,15 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
         let pairing: P = held;
         let opened = false;
         for (;;) {
+          if (signal?.aborted) { held = null; return false; }
+          runPairingId = pairing.pairingId;
+          activePairingId = pairing.pairingId;
+          if (deps.registerLoopback) {
+            try { await deps.registerLoopback(pairing); }
+            catch (error) {
+              deps.log.warn(`Could not register loopback device connect: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
           if (signal?.aborted) { held = null; return false; }
           await showCode(deviceCodeOf(pairing), pairing.checkoutUrl);
           if (signal?.aborted) { held = null; return false; }
@@ -109,7 +252,10 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
             const next = replacement ? await replacement : null;
             return next !== null && next !== current;
           };
-          if (await deps.complete(pairing, opened, superseded, signal)) return true;
+          if (await deps.complete(pairing, opened, superseded, signal)) {
+            paid = true;
+            return true;
+          }
           if (signal?.aborted) { held = null; return false; }
           const next = replacement ? await replacement : null;
           replacement = null;
@@ -118,7 +264,9 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
           opened = true;
         }
       } finally {
+        signal?.removeEventListener('abort', onAbort);
         running = false;
+        if (!paid) await clearLoopbackQuietly(runPairingId);
       }
     },
     reopen: async (showCode) => {
@@ -141,6 +289,13 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
         // The old pairing was approved while cmem.ai started this one: nothing waits on it.
         if (settled()) return null;
         held = fresh;
+        if (deps.registerLoopback) {
+          try { await deps.registerLoopback(fresh); }
+          catch (error) {
+            deps.log.warn(`Could not register loopback device connect: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        if (settled()) return null;
         deps.noteCode(fresh);
         // The terminal has the code (noteCode); a worker that did not take it must not stop the fresh pairing.
         try {
@@ -209,6 +364,8 @@ export interface BrowserSetupDeps {
   applyChoice: (choice: SetupChoice, state: SetupStateView) => Promise<SetupInstallerStage>;
   /** Runs when the page asks for checkout after the choice left the installer at `go-awaiting-checkout`. */
   checkout?: BrowserCheckout;
+  /** Optional auth headers for local API token mode (#5141). */
+  workerHeaders?: Record<string, string>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   pollIntervalMs?: number;
@@ -239,6 +396,7 @@ async function workerResponseError(response: Response, action: string): Promise<
 
 export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSetupOutcome> {
   const request = deps.fetch ?? fetch;
+  const workerHeaders = deps.workerHeaders ?? {};
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const pollIntervalMs = deps.pollIntervalMs ?? 1000;
   const stateUrl = `${deps.workerBaseUrl}/api/setup/state`;
@@ -254,7 +412,7 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     const signal = AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await request(stateUrl, { cache: 'no-store', signal });
+      response = await request(stateUrl, { cache: 'no-store', ...(Object.keys(workerHeaders).length ? { headers: workerHeaders } : {}), signal });
     } catch {
       return noteUnreachable();
     }
@@ -287,7 +445,7 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
   ): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/installer`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...workerHeaders },
       // Only a waiting checkout carries the code & url; paid and failed reports leave them out, which clears them.
       body: JSON.stringify(checkout
         ? {
@@ -309,7 +467,7 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
   const url = setupPageUrl(deps.workerBaseUrl);
   const reportInstall = async (status: SetupInstallStatus, error: string | null = null): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/install/installer`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...workerHeaders },
       body: JSON.stringify({ status, error, ...(status === 'waiting' ? { catalog: deps.install!.catalog } : {}) }),
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
@@ -443,16 +601,20 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
       const watcherOutcome = await watchForRepeats;
       if (checkoutPaid) {
         await report(stage, null, 'paid');
+        await deps.checkout!.ackLoopback?.(true);
         if (!watcherOutcome.ok) throw watcherOutcome.error;
       } else if (switchedChoice) {
+        await deps.checkout!.clearLoopback?.();
         if (!watcherOutcome.ok) throw watcherOutcome.error;
         break;
       } else {
+        await deps.checkout!.clearLoopback?.();
         await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
         if (!watcherOutcome.ok) throw watcherOutcome.error;
       }
     }
     deps.checkout?.reset?.();
+    await deps.checkout?.clearLoopback?.();
     chosen = switchedChoice!;
     choice = chosen.choice as SetupChoice;
   }

@@ -28,7 +28,7 @@ const STATUS: Record<Exclude<SetupScanPhase, 'organizing'>, string | null> = {
 /** Show a non-blocking skip hatch if local transcript reading stalls with no progress (common on Windows). */
 export const SLOW_SCAN_SKIP_MS = 15_000
 
-export function ScanScreen({ scan, organizingStep, back, onImproveProductChange, onConfirmUpload, consentError, consentSending, preferenceError, onRetry, retrying, retryError, onSkip, onSkipToChoice, onContinue, onContinueScan, continueError, continuing }: {
+export function ScanScreen({ scan, organizingStep, back, onImproveProductChange, onConfirmUpload, consentError, consentSending, preferenceError, onRetry, retrying, retryError, onSkip, onSkipToChoice, hasConnectionError, onReconnect, reconnecting, onContinue, onContinueScan, continueError, continuing }: {
   scan: SetupScanView
   /** Which of the owner's own AI's passes is running, while the scan sits at 98% (the work view's extraction step). */
   organizingStep?: WorkerExtraction['step']
@@ -43,8 +43,12 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
   retryError: SetupFailure | null
   /** "Skip the scan" after it stopped: setup goes on without it, and nothing is sent. */
   onSkip?: () => void
-  /** Optional direct escape hatch to plan selection when scan stalls or fails. */
-  onSkipToChoice?: () => void
+  /** Direct escape hatch straight to plan selection when scan fails, stalls, hits consent error, or worker is unreachable. */
+  onSkipToChoice?: (reason?: 'error' | 'slow') => void
+  /** True when initial loopback requests failed after bounded retries (kept separate from scan.phase === 'failed'). */
+  hasConnectionError?: boolean
+  onReconnect?: () => void
+  reconnecting?: boolean
   onContinue?: () => void
   /** The 98% Continue: ends the wait for the owner's own AI and goes on; the refresh keeps running. */
   onContinueScan?: () => void
@@ -64,7 +68,6 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
     const timer = setTimeout(() => setReadingStalled(true), SLOW_SCAN_SKIP_MS)
     return () => clearTimeout(timer)
   }, [reading, scan.phase, scan.percent])
-  const skipHandler = onSkipToChoice ?? onSkip
   // Offer every tool that has prompts, even when its history folder is gone and only saved prompts remain.
   const uploadable = scan.agents.filter((agent) => agent.prompts > 0)
   const selected = includeRecentWork ? uploadable.filter((agent) => ticked.includes(agent.id)) : []
@@ -159,16 +162,21 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
         {stopped && <>
           {/* Dimmed while "Try again" is starting the scan: skipping then would leave a new scan running behind a
               Reveal that says it was skipped, with an upload question nobody can answer. */}
-          {skipHandler && <SetupButton look="outline" aria-disabled={retrying || undefined} onClick={skipHandler}>{t('Continue with new work')}</SetupButton>}
+          {onSkipToChoice && <SetupButton look="text" aria-disabled={retrying || undefined} onClick={() => onSkipToChoice('error')}>{t('Skip scan & choose plan')}</SetupButton>}
+          {onSkip && <SetupButton look="outline" aria-disabled={retrying || undefined} onClick={onSkip}>{t('Continue with new work')}</SetupButton>}
           <SetupButton busy={retrying} busyLabel={t('Starting again…')} onClick={onRetry}>{t('Try again')}</SetupButton>
         </>}
-        {readingStalled && skipHandler && (
-          <SetupButton look="outline" onClick={skipHandler}>{t('Continue with new work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
+        {!stopped && hasConnectionError && <>
+          {onSkipToChoice && <SetupButton look="text" onClick={() => onSkipToChoice('error')}>{t('Skip scan & choose plan')}</SetupButton>}
+          {onReconnect && <SetupButton look="outline" busy={reconnecting} busyLabel={t('Reconnecting…')} onClick={onReconnect}>{t('Reconnect')}</SetupButton>}
+        </>}
+        {!stopped && !hasConnectionError && readingStalled && (onSkipToChoice || onSkip) && (
+          <SetupButton look="outline" onClick={() => onSkipToChoice ? onSkipToChoice('slow') : onSkip?.()}>{t('Skip scan & choose plan')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
         )}
         {asking && <>
           {/* Opting in is a separate press. Until a tool is selected, Continue is the one way forward.
               If consent submission errored (e.g. stale worker state), also offer the non-blocking skip hatch. */}
-          {consentError && skipHandler && <SetupButton look="outline" aria-disabled={consentSending || undefined} onClick={skipHandler}>{t('Continue with new work')}</SetupButton>}
+          {consentError && (onSkipToChoice || onSkip) && <SetupButton look="outline" aria-disabled={consentSending || undefined} onClick={() => onSkipToChoice ? onSkipToChoice('error') : onSkip?.()}>{t('Skip scan & choose plan')}</SetupButton>}
           {uploading && !consentError && <SetupButton look="outline" aria-disabled={consentSending || undefined} onClick={() => onConfirmUpload(false)}>{t('Continue with new work')}</SetupButton>}
           <SetupButton aria-disabled={(uploading && (tooLarge || consentSending)) || consentSending || undefined} aria-describedby={tooLarge ? SETUP_WAITING_LINE_ID : undefined}
             onClick={() => uploading ? onConfirmUpload(true, chosen) : onConfirmUpload(false)}>{uploading ? t('Find my focus areas') : t('Continue with new work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>

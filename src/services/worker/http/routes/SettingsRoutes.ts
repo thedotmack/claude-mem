@@ -133,6 +133,8 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   'CLAUDE_MEM_DECISION_MODEL',
   'CLAUDE_MEM_DECISION_BASE_URL',
   'CLAUDE_MEM_SEARCH_RERANK_ENABLED',
+  // Read-only remote MCP bearer token delivered by the installer; never writable or readable in cleartext over HTTP.
+  'CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN',
 ]);
 
 // The GET mask set, derived: schema-flagged secrets (incl. the rotation

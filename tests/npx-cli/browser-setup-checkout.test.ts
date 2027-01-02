@@ -6,7 +6,13 @@ import type { Server } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { WorkViewRoutes } from '../../src/services/worker/http/routes/WorkViewRoutes.js';
-import { runBrowserSetup } from '../../src/npx-cli/install/browser-setup.js';
+import {
+  ackSetupLoopback,
+  clearSetupLoopback,
+  registerSetupLoopback,
+  runBrowserSetup,
+  waitSetupLoopback,
+} from '../../src/npx-cli/install/browser-setup.js';
 import { endSetupSession, startSetupSession } from '../../src/shared/setup-state.js';
 
 const FIXTURE_HOME = join(import.meta.dir, '..', 'fixtures', 'prompt-import', 'home');
@@ -359,5 +365,95 @@ describe('installer checkout loop', () => {
     expect(outcome).toMatchObject({ choice: { branch: 'go', cloudSyncOffer: 'cloud_sync_annual' }, checkoutPaid: true });
     expect(appliedOffers).toEqual(['cloud_sync_monthly', 'cloud_sync_annual']);
     expect(runs).toBe(2);
+  });
+
+  it('registers loopback state, clears it via DELETE /api/setup/loopback on plan switch, and acks callback with 303 on paid checkout', async () => {
+    await start();
+    const pairingA = '11111111111111111111111111111111';
+    const stateA = 'StateA_1234567890_ABCDEFGHIJKL';
+    const pairingB = '22222222222222222222222222222222';
+    const stateB = 'StateB_1234567890_ABCDEFGHIJKL';
+    const approvalCode = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+
+    let activePairingId: string | null = null;
+    let deliveredCode: string | null = null;
+    let attempt = 0;
+
+    const setup = runBrowserSetup({
+      workerBaseUrl: origin,
+      openBrowser: () => {},
+      log: { info: () => {}, warn: () => {} },
+      pollIntervalMs: 5,
+      applyChoice: async choice => (choice.branch === 'home' ? 'home-ready' : 'go-awaiting-checkout'),
+      checkout: {
+        reset: () => {
+          const prior = activePairingId;
+          activePairingId = null;
+          void clearSetupLoopback(origin, { pairingId: prior ?? undefined });
+        },
+        run: async (_showCode, signal) => {
+          attempt++;
+          const pairingId = attempt === 1 ? pairingA : pairingB;
+          const loopbackState = attempt === 1 ? stateA : stateB;
+          activePairingId = pairingId;
+          await registerSetupLoopback(origin, { pairingId, loopbackState });
+          const delivered = await waitSetupLoopback(origin, pairingId, { timeoutMs: 2_000, signal });
+          if (!delivered || signal?.aborted) return false;
+          deliveredCode = delivered.code;
+          return true;
+        },
+        reopen: () => {},
+        ackLoopback: async (ok) => {
+          if (activePairingId) {
+            await ackSetupLoopback(origin, { pairingId: activePairingId, ok });
+          }
+        },
+        clearLoopback: async () => {
+          await clearSetupLoopback(origin);
+        },
+      },
+    });
+
+    await until(current => current.installer?.stage === 'waiting-for-choice');
+
+    // Step 1: Choose Cloud Sync monthly -> registers pairingA loopback state.
+    await fetch(`${origin}/api/setup/choice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', openCheckout: true }),
+    });
+    await until(() => attempt === 1 && activePairingId === pairingA);
+
+    // Step 2: Switch to Cloud Sync annual -> reset() clears pairingA and registers pairingB.
+    await fetch(`${origin}/api/setup/choice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_annual', openCheckout: true }),
+    });
+    await until(() => attempt === 2 && activePairingId === pairingB);
+
+    // Stale callback for pairingA MUST be rejected (403 mismatch against pairingB).
+    const staleCb = await fetch(
+      `${origin}/api/setup/callback?code=${approvalCode}&state=${stateA}&pairing=${pairingA}`,
+      { redirect: 'manual' },
+    );
+    expect(staleCb.status).toBe(403);
+
+    // Live callback for pairingB completes checkout and receives 303 to finish-setup!
+    const liveCbPromise = fetch(
+      `${origin}/api/setup/callback?code=${approvalCode}&state=${stateB}&pairing=${pairingB}`,
+      { redirect: 'manual' },
+    );
+    const liveCb = await liveCbPromise;
+    expect(liveCb.status).toBe(303);
+    expect(liveCb.headers.get('location')).toBe(`${origin}/?setup=1&step=finish-setup&connected=1`);
+    expect(liveCb.headers.get('location')).not.toContain(approvalCode);
+    expect(liveCb.headers.get('location')).not.toContain(stateB);
+    expect(deliveredCode).toBe(approvalCode);
+
+    await until(current => current.checkout?.state === 'paid');
+    expect((await page('/api/setup/complete')).status).toBe(200);
+    const outcome = await setup;
+    expect(outcome.checkoutPaid).toBe(true);
   });
 });

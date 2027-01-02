@@ -505,6 +505,9 @@ export interface SettingsDefaults {
   // two-lane sync hub (services/sync-hub); while it is empty, sync is OFF
   // entirely (the old per-kind cmem.ai lane was deleted in the hub cutover).
   CLAUDE_MEM_CLOUD_SYNC_TOKEN: string;
+  // Read-only remote MCP bearer token (`cm_pro_...`, `read:memory` scope only) delivered on pairing poll for
+  // personal Cloud Sync / Pro accounts (never TeamBrain seats). File-only and redacted from /api/settings & /api/setup/state.
+  CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN: string;
   CLAUDE_MEM_CLOUD_SYNC_USER_ID: string;
   CLAUDE_MEM_CLOUD_SYNC_HUB_URL: string;
   CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: string;
@@ -965,6 +968,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEARCH_HYBRID_FUSION: 'true',   // false = relevance order ignores keyword votes (#7538); keyword-only search and empty-category refill still apply. Restart after changing it.
     // Worker-native cloud sync: credentials come from cmem.ai → Connect.
     CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
+    CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN: '',
     CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
     CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',  // sync-hub base URL (e.g. https://sync.cmem.ai). Empty = sync OFF
     CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',      // Minted at first CloudSync start, then persisted back here

@@ -321,13 +321,15 @@ export class SetupScan {
       return this.state();
     }
     const pending = this.pendingUpload;
-    if (this.current.phase !== 'awaiting-consent' || !pending) throw new Error('The setup scan is not waiting for an upload choice.');
-    this.pendingUpload = null;
+    if ((this.current.phase !== 'awaiting-consent' && this.current.phase !== 'failed') || !pending) {
+      throw new Error('The setup scan is not waiting for an upload choice.');
+    }
     // The sharing choice travels with the consent, so a delayed preference request can never leave a stale value.
     if (improveProduct !== undefined) this.current = { ...this.current, improveProduct };
     // Only the tools the person left ticked are uploaded; the rest never leave this machine.
     const selected = agents ? pending.ownerPrompts.filter(prompt => agents.includes(prompt.agent)) : pending.ownerPrompts;
     if (!allow || !selected.length) {
+      this.pendingUpload = null;
       logger.info('IMPORT', 'Setup prompt upload declined; prompts stay on this machine');
       this.current = { ...this.current, uploadedAgents: [] };
       try {
@@ -345,6 +347,7 @@ export class SetupScan {
     try {
       this.update({ phase: 'uploading', percent: 99, uploadedAgents: [...new Set(selected.map(prompt => prompt.agent))] }, true);
       await this.extract!(selected, this.current.improveProduct);
+      this.pendingUpload = null;
       this.finish(pending.summary, pending.startedAt);
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
@@ -354,6 +357,7 @@ export class SetupScan {
         logger.warn('IMPORT', 'Hosted setup unavailable; continuing locally', { reason: (error as Error).message });
         try {
           await this.extract!([], this.current.improveProduct);
+          this.pendingUpload = null;
           // A refusal of the upload itself arrives after the request was sent; a preflight or cooldown refusal sent nothing.
           const sent = (error as { sent?: boolean }).sent !== false;
           if (!sent) this.current = { ...this.current, uploadedAgents: [] };
@@ -367,12 +371,14 @@ export class SetupScan {
       const finishedAt = this.now();
       logger.error('IMPORT', 'Setup prompt upload failed', {}, error as Error);
       const nothingSent = (error as { sent?: boolean } | null)?.sent === false;
+      // Keep this.pendingUpload intact so an explicit retry or decline can recover without 409.
       this.update({ phase: 'failed', done: true, error: error instanceof Error ? error.message : String(error), finishedAt: new Date(finishedAt).toISOString(), durationMs: finishedAt - pending.startedAt, ...(nothingSent ? { uploadedAgents: [] } : {}) }, true);
     }
     return this.state();
   }
 
   private async run(): Promise<void> {
+    this.pendingUpload = null;
     const startedAt = this.now();
     const windowStart = scanWindowStart(startedAt);
     this.current = { ...idleState(), improveProduct: this.current.improveProduct, phase: 'reading', windowStart: new Date(windowStart).toISOString(), startedAt: new Date(startedAt).toISOString() };
