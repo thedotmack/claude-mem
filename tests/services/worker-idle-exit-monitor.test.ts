@@ -311,8 +311,13 @@ describe('CLAUDE_MEM_IDLE_EXIT_SEC saved as a JSON number, as the worker reads i
     });
   });
 
+  it('reads a null as the default, which is off', () => {
+    const loaded = loadedFromSettingsJson('null', null);
+    expect({ parsed: parseIdleExitMs(loaded), window: idleExitWindowMs(loaded) }).toEqual({ parsed: 0, window: 0 });
+  });
+
   it('reads JSON that is neither text nor a number as a value the worker ignores, never throwing', () => {
-    [null, [60], { seconds: 60 }].forEach((saved, index) => {
+    [[60], { seconds: 60 }].forEach((saved, index) => {
       const loaded = loadedFromSettingsJson(`not-text-${index}`, saved);
       expect({ saved, parsed: parseIdleExitMs(loaded), window: idleExitWindowMs(loaded) }).toEqual({ saved, parsed: null, window: 0 });
     });
