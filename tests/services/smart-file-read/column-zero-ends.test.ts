@@ -16,7 +16,7 @@ describe('symbols that end where the next line starts', () => {
     const source = 'class Counter(start: Int):\n  def next: Int = start + 1\n\ndef topLevel(x: Int): Int = x + 1\n';
     const file = parseFile(source, 'Counter.scala');
 
-    expect(file.symbols.map(s => [s.name, s.lineStart, s.lineEnd])).toEqual([['Counter', 0, 2], ['topLevel', 3, 3]]);
+    expect(file.symbols.map(s => [s.name, s.lineStart, s.lineEnd])).toEqual([['Counter', 0, 1], ['topLevel', 3, 3]]);
     expect(unfoldSymbol(source, 'Counter.scala', 'Counter')).not.toContain('def topLevel');
   }, 120000);
 });
