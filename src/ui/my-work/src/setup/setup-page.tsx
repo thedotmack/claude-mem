@@ -4,8 +4,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CmemMark } from '@/components/brand'
 import { LOCALES, LOCALE_NAMES, useI18n, type Locale } from '@/lib/i18n'
-import { EMPTY_SETUP_DATA, connectionFailureAbove, localSetupSource, setupToolsForInstall, toSetupFailure, uploadTooLarge, type SetupChoice, type SetupData, type SetupFailure, type SetupSource } from './setup-data'
-import { backWaitsFor, choiceLocked, choiceResumable, guardStep, hydrateSetupChoice, initialFlowState, nextAfterChoice, previousStep, scanMovesOn, type RoutedSetupStep, type SetupFlowState, type SetupStep } from './setup-flow'
+import { EMPTY_SETUP_DATA, collectDetectedCodingAgents, connectionFailureAbove, localSetupSource, setupToolsForInstall, toSetupFailure, uploadTooLarge, type RemoteAgentConnectReceipt, type SetupChoice, type SetupData, type SetupFailure, type SetupSource } from './setup-data'
+import { backWaitsFor, choiceLocked, choiceResumable, guardStep, hydrateSetupChoice, initialFlowState, nextAfterChoice, previousStep, scanMovesOn, skipScanToChoice, type RoutedSetupStep, type SetupFlowState, type SetupStep } from './setup-flow'
 import type { SampleFailure, SampleScanStop } from './setup-sample'
 import { CheckoutScreen, TRIAL_DEVICE_APPROVED } from './screens/checkout-screen'
 import { ChoiceScreen } from './screens/choice-screen'
@@ -27,6 +27,8 @@ import './setup.css'
 
 const PARAMS = new URLSearchParams(window.location.search)
 const SAMPLE_REQUESTED = PARAMS.get('source') === 'sample'
+const LANDING_FINISH_SETUP = PARAMS.get('step') === 'finish-setup' || window.location.hash === '#finish-setup'
+const CONNECTED_VIA_LOOPBACK = PARAMS.get('connected') === '1'
 
 function useSetupSource(): SetupSource | null {
   const [source, setSource] = useState<SetupSource | null>(SAMPLE_REQUESTED ? null : localSetupSource)
@@ -191,16 +193,17 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     .filter(tool => (branch === 'go' || tool.kind === 'local') && (tool.installed || data.detectedTools.includes(tool.id)))
     .map(tool => tool.id)
   // Reload restores the worker's original choice and receipt without submitting another checkout.
+  const loopbackLandedPaid = LANDING_FINISH_SETUP && CONNECTED_VIA_LOOPBACK && alreadyPro && data.choice?.branch === 'go'
   if (data.choice && installationComplete && !flow.choiceContinued && !choiceEdited.current
-    && (choiceApplied || requested === 'choice')) {
-    const restored = { ...hydratedFlow, ...data.choice, alreadyPro, checkoutReviewed: data.checkout?.state === 'paid' }
+    && (choiceApplied || requested === 'choice' || loopbackLandedPaid)) {
+    const restored = { ...hydratedFlow, ...data.choice, alreadyPro, checkoutReviewed: data.checkout?.state === 'paid' || loopbackLandedPaid }
     update({ revealContinued: true, choiceContinued: true, checkoutReviewed: restored.checkoutReviewed, finishTools: initialTools(restored.branch) }, nextAfterChoice(restored))
   } else if (scanMovesOn(requested, { ...flow, installationComplete, scanComplete })) setRequested('reveal')
   if (flow.importStatus === 'none' && historyAvailable) setFlow((current) => ({ ...current, importStatus: 'available' }))
   // Only the terminal's confirmed pairing moves a new Cloud customer past checkout.
-  if (data.checkout?.state === 'paid' && !flow.checkoutReviewed) {
+  if ((data.checkout?.state === 'paid' || loopbackLandedPaid) && !flow.checkoutReviewed) {
     setFlow((current) => ({ ...current, checkoutReviewed: true }))
-    if (requested === 'checkout') setRequested(nextAfterChoice({ ...flow, alreadyPro, checkoutReviewed: true }))
+    if (requested === 'checkout' || LANDING_FINISH_SETUP) setRequested(nextAfterChoice({ ...flow, alreadyPro, checkoutReviewed: true }))
   }
   // The import screen shows only while the upload runs. When the worker says it ended (finished, failed, stopped by
   // the person, or forgotten by a restart), the page goes back to Finish Setup, which says how it ended; only the
@@ -212,7 +215,9 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
 
   const flowNow: SetupFlowState = { ...flow, installationComplete, installConfirmed }
   const step = guardStep(requested, flowNow)
+  // Keep worker_unreachable telemetry strictly separate from scan_failed (real local scan errors).
   useEffect(() => { if (data.scan.phase === 'failed') telemetry.error('scan_failed') }, [data.scan.phase, telemetry])
+  useEffect(() => { if (data.connectionError !== null && data.connectionErrorKind === 'unreachable') telemetry.error('worker_unreachable') }, [data.connectionError, data.connectionErrorKind, telemetry])
   useEffect(() => { if (data.checkout?.state === 'failed') telemetry.error('checkout_failed', data.checkout.failure) }, [data.checkout?.state, data.checkout?.failure, telemetry])
   useEffect(() => { if (data.installer?.stage === 'failed') telemetry.error('installer_failed') }, [data.installer?.stage, telemetry])
   useEffect(() => { if (data.historyImport?.error) telemetry.error('import_failed') }, [data.historyImport?.error, telemetry])
@@ -224,7 +229,46 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const consentOverCap = data.scan.phase === 'awaiting-consent' && uploadTooLarge(data.scan.agents)
   useEffect(() => { if (consentOverCap) telemetry.error('upload_too_large') }, [consentOverCap, telemetry])
   const tools = useMemo(() => availableTools.filter((tool) => flow.branch === 'go' || tool.kind === 'local'), [availableTools, flow.branch])
+  const detectedCodingAgents = useMemo(() => collectDetectedCodingAgents({
+    installAgents: data.install?.catalog.agents,
+    selectedInstallAgents: data.install?.selection?.agents,
+    scanAgents: data.scan.agents,
+    detectedTools: data.detectedTools,
+  }), [data.install, data.scan.agents, data.detectedTools])
   const pickedTools = useMemo(() => tools.filter((tool) => flow.finishTools.includes(tool.id)), [tools, flow.finishTools])
+
+  const [reconnecting, setReconnecting] = useState(false)
+  const reconnectWorker = async (): Promise<void> => {
+    if (!source?.reconnect || reconnecting) return
+    setReconnecting(true)
+    try { await source.reconnect() } catch { /* connectionError state already updated by source */ }
+    finally { setReconnecting(false) }
+  }
+
+  const skipScanDirectlyToChoice = (reason: 'error' | 'slow' = 'error') => {
+    if (retryPending.current) return
+    telemetry.action(reason === 'slow' ? 'scan_skipped_slow' : 'scan_skipped_after_error')
+    setFlow((current) => skipScanToChoice(current))
+    setRequested('choice')
+  }
+
+  const [remoteConnectResults, setRemoteConnectResults] = useState<RemoteAgentConnectReceipt[] | null>(null)
+  const [remoteConnecting, setRemoteConnecting] = useState(false)
+  const [remoteConnectError, setRemoteConnectError] = useState<SetupFailure | null>(null)
+  const connectRemoteAgents = async (agents: string[]): Promise<RemoteAgentConnectReceipt[] | void> => {
+    if (!source?.connectRemoteAgents || remoteConnecting || agents.length === 0) return
+    setRemoteConnecting(true)
+    setRemoteConnectError(null)
+    try {
+      const results = await source.connectRemoteAgents(agents)
+      setRemoteConnectResults(results)
+      return results
+    } catch (error) {
+      setRemoteConnectError(toSetupFailure(error))
+    } finally {
+      setRemoteConnecting(false)
+    }
+  }
 
   // Back on every screen but the first: the screen before this one on the person's path, through guardStep like any
   // request; dimmed with the reason while a scan or an import runs (plan Phase 8).
@@ -376,6 +420,10 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       // Never while "Try again" is starting the scan (the button is dimmed then too): a skip would leave that new scan
       // running behind a Reveal that says it was skipped.
       onSkip={() => { if (!retryPending.current) update({ scanSkipped: true }, 'reveal') }}
+      onSkipToChoice={skipScanDirectlyToChoice}
+      hasConnectionError={data.connectionError !== null}
+      onReconnect={source?.reconnect ? () => void reconnectWorker() : undefined}
+      reconnecting={reconnecting}
       onContinueScan={() => void continueScan()} continueError={continueError} continuing={continuing}
       onContinue={() => update({ scanReview: false }, 'reveal')} />,
     reveal: () => <RevealScreen noCardWording={noCardWording} agents={data.scan.agents} reveal={data.reveal} extraction={data.extraction} uploadedAgents={data.scan.uploadedAgents} recentPrompts={data.recentPrompts} hostedNotice={data.scan.hostedNotice}
@@ -389,8 +437,15 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,
     'finish-setup': () => (
       <FinishSetupScreen branch={flow.branch}
-        approvalMessage={data.checkout?.state === 'paid' && setupCloudSyncOffer(flow) === 'cloud_sync_monthly' ? t(TRIAL_DEVICE_APPROVED) : undefined}
+        approvalMessage={(CONNECTED_VIA_LOOPBACK || (data.checkout?.state === 'paid' && setupCloudSyncOffer(flow) === 'cloud_sync_monthly')) ? t(TRIAL_DEVICE_APPROVED) : undefined}
         tools={tools} selected={flow.finishTools} onSelect={(finishTools) => update({ finishTools })}
+        hasMcpToken={data.hasMcpToken}
+        teambrainSeat={data.teambrainSeat}
+        detectedCodingAgents={detectedCodingAgents}
+        remoteConnectResults={remoteConnectResults}
+        remoteConnecting={remoteConnecting}
+        remoteConnectError={remoteConnectError}
+        onConnectRemoteAgents={connectRemoteAgents}
         history={flow.branch === 'go' && historyAvailable ? data.history : null} importStatus={flow.importStatus}
         importResult={data.historyImport} back={back}
         stoppingImport={stoppingImport} onStopImport={() => void stopImport()}
@@ -427,7 +482,17 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
           <SetupError title={t(handOffError.title)} failure={handOffError.failure}
             action={handOffError.retry && <SetupButton look="outline" busy={handOffRetrying} onClick={() => void retryHandOff()}>{t('Try again')}</SetupButton>} />
         )}
-        {connectionFailure && <SetupError title={t('Couldn’t connect to the setup program.')} failure={connectionFailure} />}
+        {connectionFailure && (
+          <SetupError
+            title={t('Couldn’t connect to the setup program.')}
+            failure={connectionFailure}
+            action={source?.reconnect && (
+              <SetupButton look="outline" busy={reconnecting} busyLabel={t('Reconnecting…')} onClick={() => void reconnectWorker()}>
+                {t('Reconnect')}
+              </SetupButton>
+            )}
+          />
+        )}
         {installerFailed && (
           <SetupError title={t('Setup stopped.')} check={t('The setup program on this computer stopped before it finished. Retry setup to start it again.')}
             detail={data.installer?.error}

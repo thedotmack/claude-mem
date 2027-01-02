@@ -27,6 +27,10 @@ export const CLOUD_SYNC_SETUP_CONTRACT = 1 as const;
 export const PRIVATE_WORK_VIEW_URL = 'https://cmem.ai/work';
 /** Billing, cancel, card, plan and synced devices live on cmem.ai's account page. */
 export const CMEM_ACCOUNT_URL = 'https://cmem.ai/account';
+/** Hosted connector guide for Claude.ai, ChatGPT, and other cloud AI apps. */
+export const CMEM_CONNECT_URL = 'https://cmem.ai/connect';
+/** TeamBrain seat OAuth connection guide. */
+export const CMEM_TEAMBRAIN_CONNECT_URL = 'https://cmem.ai/teambrain/connect';
 export const DEFAULT_CLOUD_SYNC_OFFER: SetupCloudSyncOffer = 'cloud_sync_monthly';
 
 /** Account signup is independent of device pairing. A flow ID is optional, and
@@ -123,9 +127,9 @@ export const HISTORY_IMPORT_BATCH = 100;
 export const INTENT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 /** `view_hosted_plans`: a click on "See plans and pricing" on the savings screen, which setup no longer shows; events
  * already sent name it. Work View's hosted offer counts the same click as `work_view_hosted_plans_viewed` (usage.ts). */
-export const SETUP_ACTIONS = ['choose_memory', 'choice_committed', 'open_checkout', 'view_hosted_plans', 'start_import', 'skip_import', 'retry_scan', 'upload_allowed', 'upload_skipped'] as const;
+export const SETUP_ACTIONS = ['choose_memory', 'choice_committed', 'open_checkout', 'view_hosted_plans', 'start_import', 'skip_import', 'retry_scan', 'upload_allowed', 'upload_skipped', 'scan_skipped_after_error', 'scan_skipped_slow'] as const;
 export type SetupAction = (typeof SETUP_ACTIONS)[number];
-export const SETUP_ERRORS = ['scan_failed', 'scan_retry_failed', 'upload_consent_failed', 'upload_too_large', 'usage_preference_failed', 'choice_failed', 'checkout_failed', 'installer_failed', 'import_failed', 'complete_failed'] as const;
+export const SETUP_ERRORS = ['scan_failed', 'worker_unreachable', 'scan_retry_failed', 'upload_consent_failed', 'upload_too_large', 'usage_preference_failed', 'choice_failed', 'checkout_failed', 'installer_failed', 'import_failed', 'complete_failed'] as const;
 export type SetupError = (typeof SETUP_ERRORS)[number];
 /**
  * Why the installer reported a checkout as failed. A closed list, sent with `checkout_failed` so the causes can be

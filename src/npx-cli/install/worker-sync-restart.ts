@@ -187,6 +187,8 @@ export async function restartWorkerToPickUpCloudSync(deps: {
   maxWaitMs?: number;
   waitForBackgroundWork?: typeof waitForBackgroundWorkToFinish;
   restart?: typeof restartWorkerForSyncChange;
+  /** Runs right before stopping the old worker (e.g., to ack an active loopback callback cleanly). */
+  beforeRestart?: () => Promise<void>;
 }): Promise<boolean> {
   if (deps.managedExternally) {
     deps.log.warn(CLOUD_SYNC_EXTERNAL_RESTART_WARNING);
@@ -208,6 +210,7 @@ export async function restartWorkerToPickUpCloudSync(deps: {
   // The restart words its own failure (with what to run); the installer's warning stands in only when it said none.
   let restartWarned = false;
   const log: WorkerRestartLog = { ...deps.log, warn: (message) => { restartWarned = true; deps.log.warn(message); } };
+  await deps.beforeRestart?.().catch(() => {});
   if (await (deps.restart ?? restartWorkerForSyncChange)(true, log)) return true;
   if (!restartWarned) deps.log.warn(CLOUD_SYNC_NOT_PICKED_UP_WARNING);
   return false;

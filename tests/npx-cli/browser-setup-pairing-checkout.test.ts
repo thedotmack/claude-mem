@@ -198,4 +198,45 @@ describe('pairing checkout', () => {
     h.waits[0].settle(false);
     expect(await run).toBe(false);
   });
+
+  it('registers loopback state on run/reopen and clears it on reset(), abort signal, and unpaid exit', async () => {
+    const registered: string[] = [];
+    let cleared = 0;
+    let clock = 1_000;
+    const waits: Array<{ code: string; settle: (paid: boolean) => void }> = [];
+    const first = pairing('LOOP-1111', 2_000);
+    const second = pairing('LOOP-2222', 9_000);
+    const fresh = [second];
+    const checkout = createPairingCheckout({
+      start: async () => fresh.shift()!,
+      complete: (next, _alreadyOpened, _superseded, signal) => new Promise<boolean>(resolve => {
+        const settle = (paid: boolean) => resolve(paid);
+        signal?.addEventListener('abort', () => settle(false), { once: true });
+        waits.push({ code: next.userCode, settle });
+      }),
+      noteCode: () => {},
+      openBrowser: () => {},
+      registerLoopback: async (next) => { registered.push(next.userCode); },
+      clearLoopback: async () => { cleared++; },
+      log: { warn: () => {} },
+      now: () => clock,
+    });
+
+    // 1. Run registers first pairing; reopen after expiry registers replacement; reset() clears loopback!
+    checkout.hold(first);
+    const abortController = new AbortController();
+    const run1 = checkout.run(async () => {}, abortController.signal);
+    await until(() => waits.length === 1);
+    expect(registered).toEqual(['LOOP-1111']);
+
+    clock = 2_000;
+    await checkout.reopen(async () => {});
+    expect(registered).toEqual(['LOOP-1111', 'LOOP-2222']);
+
+    // Plan switch calls reset() + aborts signal -> clearLoopback fires and run resolves false cleanly.
+    checkout.reset();
+    abortController.abort();
+    expect(await run1).toBe(false);
+    expect(cleared).toBeGreaterThanOrEqual(2);
+  });
 });

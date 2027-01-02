@@ -68,7 +68,29 @@ import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupSta
 import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCheckoutFailure, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { reportWorkerSyncConnection, restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
-import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
+import {
+  ackSetupLoopback,
+  AGENT_BROWSER_SETUP_HINT,
+  clearSetupLoopback,
+  createPairingCheckout,
+  registerSetupLoopback,
+  runBrowserSetup,
+  settingsChangesNeedingRestart,
+  shouldPrintAgentBrowserSetupHint,
+  shouldUseBrowserSetup,
+  waitForBackgroundWorkToFinish,
+  waitSetupLoopback,
+  type BrowserSetupOutcome,
+} from '../install/browser-setup.js';
+import {
+  buildLoopbackStartFields,
+  createLoopbackPkceSession,
+  exchangeLoopbackCode,
+  LOOPBACK_PORT_MAX,
+  LOOPBACK_PORT_MIN,
+  type LoopbackPkceSession,
+  type LoopbackStartFields,
+} from '../install/loopback-pkce.js';
 
 function getSetting<K extends keyof SettingsDefaults>(key: K): SettingsDefaults[K] {
   return SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[key];
@@ -1911,6 +1933,11 @@ export interface InstallerOAuthPairing {
   delivered?: TrialReadyResult;
   /** cmem.ai has answered a poll for this code, at sign-in or later, so failed polls now mean a dropped connection. */
   answered?: true;
+  /**
+   * Localhost loopback + PKCE (S256) session strictly in installer RAM.
+   * `codeVerifier` and `secret` NEVER leave installer memory or touch disk/worker.
+   */
+  loopback?: LoopbackPkceSession;
 }
 
 function parseBrowserUrl(value: unknown, expectedPath: string): URL | null {
@@ -2125,7 +2152,14 @@ export function buildInstallerOAuthStartBody(
  * (promptEmailOptIn), which goes to the waitlist and is never used to sign in.
  */
 export async function startInstallerOAuthPairing(
-  opts: { source?: string; timeoutMs?: number; teamInvite?: string; setupFlowId?: string; cloudSyncOffer?: SetupCloudSyncOffer } = {},
+  opts: {
+    source?: string;
+    timeoutMs?: number;
+    teamInvite?: string;
+    setupFlowId?: string;
+    cloudSyncOffer?: SetupCloudSyncOffer;
+    loopback?: LoopbackStartFields;
+  } = {},
 ): Promise<InstallerOAuthPairing | null> {
   const source = opts.source ?? 'npx-installer';
   lastStartFailure = null;
@@ -2161,6 +2195,9 @@ export async function startInstallerOAuthPairing(
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;
     startBody.cloud_sync_offer = opts.cloudSyncOffer;
+  }
+  if (opts.loopback) {
+    Object.assign(startBody, opts.loopback);
   }
   const sentSetupFlowId = typeof startBody.setup_flow_id === 'string' ? startBody.setup_flow_id : undefined;
   try {
@@ -2233,6 +2270,8 @@ export interface TrialReadyResult {
   team: TeamBrainTeamRef | null;
   /** Where that team's TeamBrain API lives, when the server says. */
   teambrainUrl: string | null;
+  /** Read-only remote MCP bearer token (`cm_pro_...`) for non-seat personal Cloud Sync / Pro accounts. */
+  mcpToken?: string;
 }
 
 /**
@@ -2273,6 +2312,9 @@ export function buildTrialReadySettings(
   deviceName: string = hostname(),
 ): Record<string, string> {
   const syncConnection = buildSyncConnectionSettings(result, deviceName);
+  const mcpTokenSetting: Record<string, string> = result.mcpToken && result.plan !== 'teambrain_seat'
+    ? { CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN: result.mcpToken }
+    : {};
   // Without memory credentials there is no CMEM Pro observer to stage, so only
   // the sync connection and the plan the account reported are written. The
   // provider, a key staged by an earlier pairing, the trial fields and the
@@ -2281,9 +2323,10 @@ export function buildTrialReadySettings(
   // `sync setup` record it. Without it a complimentary Pro account or a
   // TeamBrain seat reads as a free install: upgrade prompts, the prompt import
   // refused, and device approval asked again.
-  if (!result.memory) return { ...syncConnection, CLAUDE_MEM_PRO_PLAN: result.plan };
+  if (!result.memory) return { ...syncConnection, ...mcpTokenSetting, CLAUDE_MEM_PRO_PLAN: result.plan };
   return {
     ...syncConnection,
+    ...mcpTokenSetting,
     CLAUDE_MEM_PRO_TRIAL_STATE: 'active',
     CLAUDE_MEM_PRO_TRIAL_ENDS_AT: result.trialEndsAt ?? '',
     CLAUDE_MEM_PRO_PLAN: result.plan,
@@ -2300,6 +2343,7 @@ export function parseTrialReadyBody(body: unknown): TrialReadyResult | null {
     status?: unknown;
     user_id?: unknown;
     setup_token?: unknown;
+    mcp_token?: unknown;
     hub_url?: unknown;
     memory_key?: unknown;
     memory_base_url?: unknown;
@@ -2320,6 +2364,9 @@ export function parseTrialReadyBody(body: unknown): TrialReadyResult | null {
   // is not Pro. Filling it in pointed a seat member's observer at a gateway
   // that turns them away.
   const memoryKey = nonEmptyTrimmedString(b.memory_key);
+  const plan: TrialPlan = b.plan === 'trial' || b.plan === 'pro' || b.plan === 'none' || b.plan === 'teambrain_seat' || b.plan === 'cloud_sync' ? b.plan : 'trial';
+  // TeamBrain seat-only accounts intentionally have no static mcp_token (OAuth only).
+  const mcpToken = plan === 'teambrain_seat' ? null : nonEmptyTrimmedString(b.mcp_token);
   return {
     userId,
     setupToken,
@@ -2331,10 +2378,11 @@ export function parseTrialReadyBody(body: unknown): TrialReadyResult | null {
           memoryModel: nonEmptyTrimmedString(b.memory_model) ?? CMEM_PRO_MODEL,
         }
       : null,
-    plan: b.plan === 'trial' || b.plan === 'pro' || b.plan === 'none' || b.plan === 'teambrain_seat' || b.plan === 'cloud_sync' ? b.plan : 'trial',
+    plan,
     trialEndsAt: nonEmptyTrimmedString(b.trial?.ends_at),
     team: parseTeamBrainTeamRef(b.team),
     teambrainUrl: nonEmptyTrimmedString(b.teambrain_url),
+    ...(mcpToken ? { mcpToken } : {}),
   };
 }
 
@@ -2444,6 +2492,12 @@ function sleepUnlessCancelled(ms: number, isCancelled: () => boolean, signal?: A
   });
 }
 
+export interface InstallerLoopbackWaitOptions {
+  workerBaseUrl: string;
+  headers?: Record<string, string>;
+  onLoopbackDelivered?: (pairingId: string) => void;
+}
+
 export async function waitForInstallerPairing(
   pairing: InstallerOAuthPairing,
   phase: InstallerPairingPhase,
@@ -2453,7 +2507,11 @@ export async function waitForInstallerPairing(
    * this wait quietly, with no timeout event and no "timed out" line, since the fresh pairing's wait goes on.
    * `signal`: aborts the wait quietly when the person changes plan in the browser setup funnel.
    */
-  { superseded, signal }: { superseded?: () => Promise<boolean>; signal?: AbortSignal } = {},
+  { superseded, signal, loopback }: {
+    superseded?: () => Promise<boolean>;
+    signal?: AbortSignal;
+    loopback?: InstallerLoopbackWaitOptions;
+  } = {},
 ): Promise<InstallerPollOutcome | null> {
   const startedAt = Date.now();
   const rerun = phase === 'teambrain_join' ? 'Run npx claude-mem teambrain join again'
@@ -2510,6 +2568,75 @@ export async function waitForInstallerPairing(
   }
   process.on('SIGINT', onSigint);
 
+  const loopbackAbort = new AbortController();
+  const onOuterAbortForLoopback = (): void => loopbackAbort.abort();
+  signal?.addEventListener('abort', onOuterAbortForLoopback, { once: true });
+
+  // Wave 2B 1-click loopback connect: race `/api/setup/loopback/wait` alongside the
+  // regular `/api/pro/trial/poll` loop so manual 8-char code fallback always works.
+  const loopbackControl: {
+    outcome: InstallerPollOutcome | null;
+    exchanging: boolean;
+    wake: (() => void) | null;
+  } = { outcome: null, exchanging: false, wake: null };
+  const loopbackSession = phase === 'enrollment' ? pairing.loopback : undefined;
+  const loopbackTask = loopbackSession && loopback?.workerBaseUrl
+    ? (async (): Promise<void> => {
+      const apiOrigin = new URL(CMEM_INSTALLER_OAUTH_START_URL).origin;
+      const deadline = pairing.expiresAt ?? (startedAt + OAUTH_POLL_BUDGET_MS);
+      while (!cancelled && !signal?.aborted && !loopbackAbort.signal.aborted && Date.now() < deadline) {
+        const delivery = await waitSetupLoopback(loopback.workerBaseUrl, pairing.pairingId, {
+          headers: loopback.headers,
+          signal: loopbackAbort.signal,
+        });
+        if (!delivery || cancelled || signal?.aborted || loopbackAbort.signal.aborted) {
+          if (!delivery && !cancelled && !signal?.aborted && !loopbackAbort.signal.aborted) {
+            // Brief yield on 204/error so a disconnected worker never spins a tight loop.
+            await sleepUnlessCancelled(250, () => cancelled || loopbackAbort.signal.aborted, loopbackAbort.signal);
+          }
+          continue;
+        }
+        if (delivery.pairingId !== pairing.pairingId) continue;
+        loopbackControl.exchanging = true;
+        try {
+          const exchange = await exchangeLoopbackCode({
+            origin: apiOrigin,
+            pairingId: pairing.pairingId,
+            secret: pairing.secret,
+            code: delivery.code,
+            codeVerifier: loopbackSession.codeVerifier,
+          });
+          if (!exchange.ok) {
+            log.warn(`One-click device connect could not finish (${exchange.status}). You can still enter device code ${pairing.userCode} in the browser.`);
+            await ackSetupLoopback(loopback.workerBaseUrl, { pairingId: pairing.pairingId, ok: false }, { headers: loopback.headers });
+            if (exchange.status === 'expired' || exchange.status === 'delivered') {
+              loopbackControl.outcome = { kind: 'gone' };
+              loopbackControl.wake?.();
+              return;
+            }
+            continue;
+          }
+          loopback.onLoopbackDelivered?.(pairing.pairingId);
+          // Immediately fetch the approved one-shot credentials via /api/pro/trial/poll.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (cancelled || signal?.aborted || loopbackAbort.signal.aborted) return;
+            const polled = await pollInstallerPairingOnce(pairing, phase, signal);
+            if (polled.kind === 'ready' || polled.kind === 'join_failed' || polled.kind === 'gone') {
+              loopbackControl.outcome = polled;
+              loopbackControl.wake?.();
+              return;
+            }
+            await sleepUnlessCancelled(250, () => cancelled || loopbackAbort.signal.aborted, loopbackAbort.signal);
+          }
+          // Fall back to the regular poll loop if immediate fetch returned transient pending/unreachable.
+          loopbackControl.wake?.();
+        } finally {
+          loopbackControl.exchanging = false;
+        }
+      }
+    })()
+    : null;
+
   try {
     let consecutiveFailures = 0;
     // The deadline belongs to the pairing, not the phase: login and enrollment
@@ -2518,41 +2645,66 @@ export async function waitForInstallerPairing(
     while (Date.now() < deadline) {
       if (signal?.aborted) return null;
       if (cancelled) return ended('cancelled');
-      const result = await pollInstallerPairingOnce(pairing, phase, signal);
-      if (signal?.aborted) return null;
-      if (cancelled) return ended('cancelled');
-      if (result.kind !== 'unreachable') pairing.answered = true;
+      if (loopbackControl.outcome) {
+        const outcome = loopbackControl.outcome;
+        if (outcome.kind === 'ready') return outcome;
+        if (outcome.kind === 'join_failed') {
+          log.error(joinFailedMessage(outcome));
+          return null;
+        }
+        if (outcome.kind === 'gone') {
+          log.error(`This browser authorization expired. ${rerun}.`);
+          return ended('pairing_expired');
+        }
+      }
+      if (!loopbackControl.exchanging) {
+        const result = await pollInstallerPairingOnce(pairing, phase, signal);
+        if (signal?.aborted) return null;
+        if (cancelled) return ended('cancelled');
+        if (result.kind !== 'unreachable') pairing.answered = true;
 
-      if (result.kind === 'authenticated' && phase === 'login') return result;
-      if (result.kind === 'ready') return result;
-      if (result.kind === 'join_failed') {
-        log.error(joinFailedMessage(result));
-        return null;
-      }
-      if (result.kind === 'gone') {
-        log.error(`This browser authorization expired. ${rerun}.`);
-        return ended('pairing_expired');
-      }
-      if (result.kind === 'unreachable') {
-        consecutiveFailures += 1;
-        if (consecutiveFailures === 3) {
-          // Never answered: cmem.ai is down or blocked here, so end now. Once it has answered, this is a dropped
-          // connection (Wi-Fi, VPN, sleep) while the person is in the browser: keep waiting until the code expires.
-          if (!pairing.answered) {
-            log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
-            return ended('cmem_unreachable');
+        if (result.kind === 'authenticated' && phase === 'login') return result;
+        if (result.kind === 'ready') return result;
+        if (result.kind === 'join_failed') {
+          log.error(joinFailedMessage(result));
+          return null;
+        }
+        if (result.kind === 'gone') {
+          log.error(`This browser authorization expired. ${rerun}.`);
+          return ended('pairing_expired');
+        }
+        if (result.kind === 'unreachable') {
+          consecutiveFailures += 1;
+          if (consecutiveFailures === 3) {
+            // Never answered: cmem.ai is down or blocked here, so end now. Once it has answered, this is a dropped
+            // connection (Wi-Fi, VPN, sleep) while the person is in the browser: keep waiting until the code expires.
+            if (!pairing.answered) {
+              log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
+              return ended('cmem_unreachable');
+            }
+            log.warn('Lost the connection to cmem.ai. Still trying…');
           }
-          log.warn('Lost the connection to cmem.ai. Still trying…');
-        }
-      } else {
-        if (consecutiveFailures >= 3) log.info('Connected to cmem.ai again.');
-        consecutiveFailures = 0;
-        if (result.kind === 'pending' && result.stage !== stage) {
-          stage = result.stage;
-          log.info(stageMessages[stage]);
+        } else {
+          if (consecutiveFailures >= 3) log.info('Connected to cmem.ai again.');
+          consecutiveFailures = 0;
+          if (result.kind === 'pending' && result.stage !== stage) {
+            stage = result.stage;
+            log.info(stageMessages[stage]);
+          }
         }
       }
-      await sleepUnlessCancelled(pairing.pollIntervalMs, () => cancelled, signal);
+      await new Promise<void>((resolve) => {
+        if (loopbackControl.outcome || cancelled || signal?.aborted) { resolve(); return; }
+        let woke = false;
+        const finish = (): void => {
+          if (woke) return;
+          woke = true;
+          if (loopbackControl.wake === finish) loopbackControl.wake = null;
+          resolve();
+        };
+        loopbackControl.wake = finish;
+        void sleepUnlessCancelled(loopbackControl.exchanging ? 250 : pairing.pollIntervalMs, () => cancelled || Boolean(loopbackControl.outcome), signal).then(finish);
+      });
     }
 
     if (superseded && await superseded()) return null;
@@ -2567,6 +2719,9 @@ export async function waitForInstallerPairing(
     log.error(`Browser authorization timed out. ${rerun}.`);
     return ended(consecutiveFailures > 0 ? 'cmem_unreachable' : 'timed_out');
   } finally {
+    loopbackAbort.abort();
+    signal?.removeEventListener('abort', onOuterAbortForLoopback);
+    await loopbackTask?.catch(() => {});
     process.off('SIGINT', onSigint);
     if (useRawInput) {
       process.stdin.off('data', onStdinData);
@@ -2611,6 +2766,12 @@ function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResu
   const configuredHub = process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL;
   return mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
     keepPreviousAccountRecordsLocal(target, result.userId);
+    // TeamBrain seat-only accounts intentionally have no static mcp_token; clear any stale personal token.
+    if (result.plan === 'teambrain_seat'
+      && typeof target.CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN === 'string'
+      && target.CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN.trim()) {
+      target.CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN = '';
+    }
     if (selectedWorkView && canonicalHub && (configuredHub === undefined || configuredHub.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL)
       && process.env.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined
       && (target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined || target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === '')) {
@@ -2736,7 +2897,12 @@ export async function completeCmemTrialPairing(
    * pairing replaced this one (both from createPairingCheckout; see waitForInstallerPairing). `signal`: aborts quietly
    * when the person switches plans in the browser setup funnel.
    */
-  { opened = false, superseded, signal }: { opened?: boolean; superseded?: () => Promise<boolean>; signal?: AbortSignal } = {},
+  { opened = false, superseded, signal, loopback }: {
+    opened?: boolean;
+    superseded?: () => Promise<boolean>;
+    signal?: AbortSignal;
+    loopback?: InstallerLoopbackWaitOptions;
+  } = {},
 ): Promise<TrialReadyResult | null> {
   if (pairing.delivered) return readyForPairing(pairing, pairing.delivered);
 
@@ -2754,7 +2920,7 @@ export async function completeCmemTrialPairing(
     openBrowser(pairing.checkoutUrl);
   }
 
-  const result = await waitForInstallerPairing(pairing, 'enrollment', version, { superseded, signal });
+  const result = await waitForInstallerPairing(pairing, 'enrollment', version, { superseded, signal, loopback });
   if (!result || result.kind !== 'ready') return null;
   const accepted = readyForPairing(pairing, result);
   if (!accepted) { lastCheckoutFailure = 'connection_refused'; return null; }
@@ -3488,7 +3654,17 @@ export function describeWorkerStart(result: WorkerStartResult): string {
 }
 
 /** Finish Setup's local tool ids (setup-data.ts SETUP_TOOLS) and the installer IDE each one is. */
-const FINISH_SETUP_LOCAL_TOOL_IDES: Record<string, string> = { 'claude-code': 'claude-code', codex: 'codex-cli' };
+const FINISH_SETUP_LOCAL_TOOL_IDES: Record<string, string> = {
+  'claude-code': 'claude-code',
+  codex: 'codex-cli',
+  'codex-cli': 'codex-cli',
+  cursor: 'cursor',
+  windsurf: 'windsurf',
+  antigravity: 'antigravity',
+  'copilot-vscode': 'copilot-vscode',
+  opencode: 'opencode',
+  'gemini-cli': 'gemini-cli',
+};
 
 function readSettingsSnapshot(): string {
   return existsSync(USER_SETTINGS_PATH) ? readFileSync(USER_SETTINGS_PATH, 'utf8') : '';
@@ -3496,15 +3672,31 @@ function readSettingsSnapshot(): string {
 
 /**
  * On The Go in the browser funnel: starts the sign-in pairing, carrying any
- * earlier hosted-intent installation identity. The checkout that completes it is the
- * funnel's next step (completeCmemTrialPairing, funnel Phase 8).
+ * earlier hosted-intent installation identity and a localhost loopback + PKCE
+ * (S256) session for 1-click same-machine device connect. The checkout that
+ * completes it is the funnel's next step (completeCmemTrialPairing, funnel Phase 8).
  */
-async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudSyncOffer, shareWorkView?: true): Promise<InstallerOAuthPairing> {
+async function startOnTheGoPairing(
+  version: string,
+  cloudSyncOffer?: SetupCloudSyncOffer,
+  shareWorkView?: true,
+  loopbackPort?: number,
+): Promise<InstallerOAuthPairing> {
   const spinner = isInteractive ? p.spinner() : null;
   const product = cloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro';
   spinner?.start(`Starting ${product} sign-in…`);
   const setupFlowId = readSetupTelemetryContext()?.setup_flow_id;
-  const pairing = await startInstallerOAuthPairing({ setupFlowId, cloudSyncOffer });
+  const loopbackSession = loopbackPort !== undefined
+    && Number.isInteger(loopbackPort)
+    && loopbackPort >= LOOPBACK_PORT_MIN
+    && loopbackPort <= LOOPBACK_PORT_MAX
+    ? createLoopbackPkceSession(loopbackPort)
+    : undefined;
+  const pairing = await startInstallerOAuthPairing({
+    setupFlowId,
+    cloudSyncOffer,
+    ...(loopbackSession ? { loopback: buildLoopbackStartFields(loopbackSession) } : {}),
+  });
   if (!pairing) {
     lastCheckoutFailure = 'start_failed';
     const failureTelemetry = captureCliEvent('installer_oauth_start_failed', {
@@ -3529,6 +3721,7 @@ async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudS
       : `Could not start the ${product} sign-in. Run npx claude-mem install again when cmem.ai is reachable.`);
   }
   pairing.shareWorkView = shareWorkView;
+  if (loopbackSession) pairing.loopback = loopbackSession;
   spinner?.stop(`${product} sign-in ready. Continue setup in the browser.`);
   return pairing;
 }
@@ -3993,12 +4186,57 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // On The Go's checkout hand-off (funnel Phase 8): it holds the pairing the choice started, and
   // completeCmemTrialPairing runs on it when the page asks for checkout. The claim route carries the
   // pairing's confirmed product/offer through sign-in and checkout.
-  const startPairing = () => startOnTheGoPairing(version, browserCloudSyncOffer, shareWorkView);
+  const browserWorkerPort = (): number => Number(getSetting('CLAUDE_MEM_WORKER_PORT'));
+  const browserWorkerBaseUrl = (): string => `http://127.0.0.1:${browserWorkerPort()}`;
+  const browserWorkerHeaders = (): Record<string, string> => workerAuthHeaders({ readOnly: true });
+  let pendingLoopbackAckPairingId: string | null = null;
+  let ackedLoopbackPairingId: string | null = null;
+  const ackPendingLoopback = async (ok: boolean): Promise<void> => {
+    const id = pendingLoopbackAckPairingId;
+    if (!id || ackedLoopbackPairingId === id) return;
+    ackedLoopbackPairingId = id;
+    pendingLoopbackAckPairingId = null;
+    await ackSetupLoopback(browserWorkerBaseUrl(), { pairingId: id, ok }, { headers: browserWorkerHeaders() });
+  };
+  const clearWorkerLoopback = async (pairingId?: string): Promise<void> => {
+    if (!pairingId || pendingLoopbackAckPairingId === pairingId) {
+      pendingLoopbackAckPairingId = null;
+    }
+    await clearSetupLoopback(browserWorkerBaseUrl(), { headers: browserWorkerHeaders(), pairingId });
+  };
+  const startPairing = () => startOnTheGoPairing(version, browserCloudSyncOffer, shareWorkView, browserWorkerPort());
   const onTheGoCheckout = createPairingCheckout<InstallerOAuthPairing>({
     start: startPairing,
+    registerLoopback: async (pairing) => {
+      if (!pairing.loopback) return;
+      pendingLoopbackAckPairingId = null;
+      ackedLoopbackPairingId = null;
+      await registerSetupLoopback(
+        browserWorkerBaseUrl(),
+        { pairingId: pairing.pairingId, loopbackState: pairing.loopback.loopbackState },
+        { headers: browserWorkerHeaders() },
+      );
+    },
+    clearLoopback: clearWorkerLoopback,
     complete: async (pairing, opened, superseded, signal) => {
-      const delivered = await completeCmemTrialPairing(pairing, version, { opened, superseded, signal });
-      if (!delivered) return false;
+      const delivered = await completeCmemTrialPairing(pairing, version, {
+        opened,
+        superseded,
+        signal,
+        loopback: {
+          workerBaseUrl: browserWorkerBaseUrl(),
+          headers: browserWorkerHeaders(),
+          onLoopbackDelivered: (id) => {
+            pendingLoopbackAckPairingId = id;
+          },
+        },
+      });
+      if (!delivered) {
+        if (pendingLoopbackAckPairingId === pairing.pairingId) {
+          await ackPendingLoopback(false);
+        }
+        return false;
+      }
       browserApproval = delivered;
       if (!browserCloudSyncOffer) browserProvider = activateBrowserEnrollment(delivered) ?? browserProvider;
       return true;
@@ -4030,7 +4268,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         throw new Error('The setup page needs the worker, which did not start. Run npx claude-mem doctor, then retry npx claude-mem install.');
       } else {
         browserOutcome = await runBrowserSetup({
-          workerBaseUrl: `http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}`,
+          workerBaseUrl: browserWorkerBaseUrl(),
+          workerHeaders: browserWorkerHeaders(),
           resume: resumeSetup,
           openBrowser,
           log,
@@ -4111,8 +4350,19 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               if (isInstallWorkerManagedExternally()) return;
               // maxWaitMs 0: the page waits on this, so a worker busy with extraction keeps going and the end of the
               // install restarts it instead.
-              if (await restartWorkerToPickUpCloudSync({ log, maxWaitMs: 0 })) settingsBeforeBrowserSetup = readSettingsSnapshot();
+              if (await restartWorkerToPickUpCloudSync({
+                log,
+                maxWaitMs: 0,
+                // If the worker is actually about to restart, release any waiting browser callback with 303 first
+                // so the browser tab navigates cleanly instead of seeing ERR_CONNECTION_RESET.
+                beforeRestart: () => ackPendingLoopback(true),
+              })) settingsBeforeBrowserSetup = readSettingsSnapshot();
             },
+            ackLoopback: async (ok) => {
+              if (pendingLoopbackAckPairingId) await ackPendingLoopback(ok);
+              else await clearWorkerLoopback();
+            },
+            clearLoopback: clearWorkerLoopback,
           },
         });
       }

@@ -1009,3 +1009,150 @@ describe('browser checkout memory activation', () => {
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 });
+
+describe('Wave 2B loopback PKCE & mcp_token isolation contract', () => {
+  it('persists read-only mcp_token for personal Cloud Sync/Pro/trial and strips it for TeamBrain seats', () => {
+    const script = `
+      const { parseTrialReadyBody, buildTrialReadySettings } = await import('./src/npx-cli/commands/install.ts');
+      const personal = parseTrialReadyBody({
+        status: 'ready',
+        user_id: 'u_personal',
+        setup_token: 'cm_pro_sync_only_123',
+        hub_url: 'https://sync.cmem.ai',
+        plan: 'cloud_sync',
+        mcp_token: 'cm_pro_mcp_ro_456',
+      });
+      const seat = parseTrialReadyBody({
+        status: 'ready',
+        user_id: 'u_seat',
+        setup_token: 'cm_pro_seat_sync_123',
+        hub_url: 'https://sync.cmem.ai',
+        plan: 'teambrain_seat',
+        mcp_token: 'cm_pro_should_never_be_kept',
+      });
+      console.log(JSON.stringify({
+        personalMcpToken: personal?.mcpToken ?? null,
+        personalSetting: personal ? buildTrialReadySettings(personal).CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN ?? null : null,
+        seatMcpToken: seat?.mcpToken ?? null,
+        seatHasKey: seat ? 'CLAUDE_MEM_CLOUD_SYNC_MCP_TOKEN' in buildTrialReadySettings(seat) : false,
+      }));
+    `;
+    const result = Bun.spawnSync([process.execPath, '--eval', script], {
+      cwd: repoRoot,
+      env: { ...process.env, CLAUDE_MEM_TELEMETRY: '0' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(result.exitCode, decoder.decode(result.stderr)).toBe(0);
+    expect(JSON.parse(decoder.decode(result.stdout).trim())).toEqual({
+      personalMcpToken: 'cm_pro_mcp_ro_456',
+      personalSetting: 'cm_pro_mcp_ro_456',
+      seatMcpToken: null,
+      seatHasKey: false,
+    });
+  });
+
+  it('sends S256 loopback PKCE parameters to /api/installer/oauth/start while keeping code_verifier in RAM only', () => {
+    const startResponse = cloudStartBody('cloud_sync_monthly');
+    const script = `
+      const { createHash } = await import('node:crypto');
+      let capturedBody = null;
+      const startResponse = ${JSON.stringify(startResponse)};
+      globalThis.fetch = async (url, init) => {
+        capturedBody = JSON.parse(String(init?.body ?? '{}'));
+        return new Response(JSON.stringify(startResponse), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      };
+      const { startInstallerOAuthPairing, waitForInstallerPairing } = await import('./src/npx-cli/commands/install.ts');
+      const { createLoopbackPkceSession, buildLoopbackStartFields } = await import('./src/npx-cli/install/loopback-pkce.ts');
+      const session = createLoopbackPkceSession(37777);
+      const pairing = await startInstallerOAuthPairing({
+        cloudSyncOffer: 'cloud_sync_monthly',
+        loopback: buildLoopbackStartFields(session),
+      });
+      if (!pairing) throw new Error('startInstallerOAuthPairing returned null');
+      pairing.loopback = session;
+      const expectedChallenge = createHash('sha256').update(session.codeVerifier).digest('base64url');
+      // Also verify waitForInstallerPairing races /api/setup/loopback/wait -> /api/pro/trial/loopback-exchange -> /api/pro/trial/poll.
+      let exchangeBody = null;
+      let pollCount = 0;
+      let deliveredPairingId = null;
+      const approvalCode = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        if (u.includes('/api/setup/loopback/wait')) {
+          return new Response(JSON.stringify({ pairingId: pairing.pairingId, code: approvalCode }), {
+            status: 200, headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (u.includes('/api/pro/trial/loopback-exchange')) {
+          exchangeBody = JSON.parse(String(init?.body ?? '{}'));
+          return new Response(JSON.stringify({ status: 'approved' }), {
+            status: 200, headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (u.includes('/api/pro/trial/poll')) {
+          pollCount++;
+          if (exchangeBody) {
+            return new Response(JSON.stringify({
+              status: 'ready',
+              user_id: 'u_loopback',
+              setup_token: 'cm_pro_sync_loopback_123',
+              hub_url: 'https://sync.cmem.ai',
+              plan: 'cloud_sync',
+              mcp_token: 'cm_pro_mcp_ro_loopback_456',
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+          }
+          return new Response(JSON.stringify({ status: 'pending', stage: 'awaiting_checkout' }), {
+            status: 202, headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 404 });
+      };
+      const outcome = await waitForInstallerPairing(pairing, 'enrollment', 'test-version', {
+        loopback: {
+          workerBaseUrl: 'http://127.0.0.1:37777',
+          onLoopbackDelivered: (id) => { deliveredPairingId = id; },
+        },
+      });
+      console.log('__LOOPBACK_RESULT__=' + JSON.stringify({
+        sentPort: capturedBody.loopback_port,
+        sentMethod: capturedBody.code_challenge_method,
+        sentChallengeMatches: capturedBody.code_challenge === expectedChallenge,
+        sentStateMatches: capturedBody.loopback_state === session.loopbackState,
+        leakedVerifierInRequest: JSON.stringify(capturedBody).includes(session.codeVerifier),
+        hasRamLoopback: Boolean(pairing.loopback?.codeVerifier === session.codeVerifier),
+        exchangeVerifiedCode: exchangeBody?.code === approvalCode && exchangeBody?.code_verifier === session.codeVerifier && exchangeBody?.secret === startResponse.secret,
+        deliveredPairingMatches: deliveredPairingId === pairing.pairingId,
+        outcomeReadyMcpToken: outcome?.kind === 'ready' ? outcome.mcpToken : null,
+        pollCalled: pollCount > 0,
+      }));
+    `;
+    const result = Bun.spawnSync([process.execPath, '--eval', script], {
+      cwd: repoRoot,
+      env: { ...process.env, CLAUDE_MEM_TELEMETRY: '0' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const stdout = decoder.decode(result.stdout);
+    const stderr = decoder.decode(result.stderr);
+    expect(result.exitCode, stderr).toBe(0);
+    expect(stdout + stderr).not.toContain(startResponse.secret);
+    const line = stdout.split('\n').find(l => l.startsWith('__LOOPBACK_RESULT__='));
+    expect(line, stdout).toBeDefined();
+    expect(JSON.parse(line!.slice('__LOOPBACK_RESULT__='.length))).toEqual({
+      sentPort: 37777,
+      sentMethod: 'S256',
+      sentChallengeMatches: true,
+      sentStateMatches: true,
+      leakedVerifierInRequest: false,
+      hasRamLoopback: true,
+      exchangeVerifiedCode: true,
+      deliveredPairingMatches: true,
+      outcomeReadyMcpToken: 'cm_pro_mcp_ro_loopback_456',
+      pollCalled: true,
+    });
+  });
+});

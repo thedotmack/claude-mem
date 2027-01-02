@@ -1,4 +1,4 @@
-import { CMEM_MCP_URL, SETUP_TOOLS } from '../setup/agent-connections.ts'
+import { CMEM_MCP_URL, SETUP_TOOLS, canonicalCodingAgentId } from '../setup/agent-connections.ts'
 import { interpolate } from '../../../i18n/locale.ts'
 
 export interface TrialClient {
@@ -20,7 +20,8 @@ const GEMINI_CLI_SETUP = 'Run {command} in your terminal. Open Gemini CLI, run /
 
 /** Use the same public endpoint, commands and documentation the local installer's Finish Setup offers. */
 function installedClient(id: string, fallback: string, override: Partial<TrialClient> = {}): TrialClient {
-  const source = SETUP_TOOLS.find(tool => tool.id === id)
+  const canonical = canonicalCodingAgentId(id)
+  const source = SETUP_TOOLS.find(tool => tool.id === id || (canonical !== null && tool.id === canonical))
   if (!source) throw new Error('Unknown setup tool: ' + id)
   return { id, name: source.name, setup: fallback, commands: source.commands, guide: source.guide?.href, ...override }
 }

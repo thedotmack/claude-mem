@@ -4,11 +4,12 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { interpolate } from '../src/ui/i18n/locale.ts';
+import { myworkZh } from '../src/ui/i18n/mywork-zh.ts';
 import { setupZh } from '../src/ui/i18n/setup-zh.ts';
 import { viewerZh } from '../src/ui/i18n/viewer-zh.ts';
 
 const require = createRequire(import.meta.url);
-const catalog = { ...setupZh, ...viewerZh };
+const catalog = { ...myworkZh, ...setupZh, ...viewerZh };
 
 // Exercise real handlers and state across rerenders without a DOM or global module mocks.
 async function fixture(path: string, exportName: string) {
@@ -194,11 +195,21 @@ test('a stale log failure cannot overwrite a newer response after switching lang
 
 test('setup Copy URL words a copy as a copy (Copying…, Copied, Not copied), never as a save, in the reader’s language', async () => {
   const ui = await fixture('../src/ui/my-work/src/setup/screens/finish-setup-screen.tsx', 'FinishSetupScreen');
-  const props = { branch: 'go', tools: [{ id: 'tool', name: 'Other', mark: 'terminal', kind: 'mcp', guide: { href: '#', label: 'Guide' } }], selected: ['tool'], history: null, importStatus: 'none', importResult: null };
-  const connection = find(ui.render(props), e => e.type?.name === 'Connection');
-  const copyUrl = find(ui.render(connection.props, connection.type), e => e.type?.name === 'CopyUrl');
-  // CopyUrl words the shared CopyText (screens/shared.tsx), which draws the button.
-  const copyText = find(ui.render(copyUrl.props, copyUrl.type), e => e.type?.name === 'CopyText');
+  const props = {
+    branch: 'go',
+    hasMcpToken: true,
+    teambrainSeat: false,
+    detectedCodingAgents: [{ id: 'cursor', name: 'Cursor' }],
+    remoteConnectResults: [{ id: 'cursor', normalizedId: 'cursor', status: 'skipped_jsonc', fallbackCommand: 'npx claude-mem connect' }],
+    tools: [],
+    selected: [],
+    history: null,
+    importStatus: 'none',
+    importResult: null,
+  };
+  const card = find(ui.render(props), e => e.type?.name === 'AutoConnectCodingAgentsCard');
+  // Fallback receipt renders the shared CopyText (screens/shared.tsx), which draws the button.
+  const copyText = find(ui.render(card.props, card.type), e => e.type?.name === 'CopyText');
   // The SaveButton's words for its three states other than rest: the screen gives its own, so its defaults
   // ("Saving…", "Saved", "Not saved") never show or speak there.
   const words = () => {
@@ -218,22 +229,32 @@ test('setup Copy URL words a copy as a copy (Copying…, Copied, Not copied), ne
 for (const copied of [true, false]) {
   test(`setup clipboard ${copied ? 'success' : 'failure'} status switches languages`, async () => {
     const ui = await fixture('../src/ui/my-work/src/setup/screens/finish-setup-screen.tsx', 'FinishSetupScreen');
-    const props = { branch: 'go', tools: [{ id: 'tool', name: 'Other', mark: 'terminal', kind: 'mcp', guide: { href: '#', label: 'Guide' } }], selected: ['tool'], history: null, importStatus: 'none', importResult: null };
-    const connection = find(ui.render(props), e => e.type?.name === 'Connection');
-    const copyUrl = find(ui.render(connection.props, connection.type), e => e.type?.name === 'CopyUrl');
+    const props = {
+      branch: 'go',
+      hasMcpToken: true,
+      teambrainSeat: false,
+      detectedCodingAgents: [{ id: 'cursor', name: 'Cursor' }],
+      remoteConnectResults: [{ id: 'cursor', normalizedId: 'cursor', status: 'skipped_jsonc', fallbackCommand: 'npx claude-mem connect' }],
+      tools: [],
+      selected: [],
+      history: null,
+      importStatus: 'none',
+      importResult: null,
+    };
+    const card = find(ui.render(props), e => e.type?.name === 'AutoConnectCodingAgentsCard');
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { async writeText() { if (!copied) throw Error('denied'); } } } });
     try {
-      // CopyUrl words the shared CopyText in the current language, and CopyText draws the button and status line.
+      // AutoConnectCodingAgentsCard words the shared CopyText in the current language, and CopyText draws the button and status line.
       const render = () => {
-        const copyText = find(ui.render(copyUrl.props, copyUrl.type), e => e.type?.name === 'CopyText');
+        const copyText = find(ui.render(card.props, card.type), e => e.type?.name === 'CopyText');
         return ui.render(copyText.props, copyText.type);
       };
       assert.equal(await find(render(), e => typeof e.props?.onClick === 'function').props.onClick(), copied);
-      const key = copied ? 'URL copied.' : 'Select and copy the URL above.';
+      const key = copied ? 'Command copied.' : 'Select and copy the command above.';
       assert.equal(byClass(render(), 'connection-status').props.children, key);
       ui.language('zh-CN');
-      assert.equal(byClass(render(), 'connection-status').props.children, setupZh[key]);
+      assert.equal(byClass(render(), 'connection-status').props.children, catalog[key]);
       ui.language('en');
       assert.equal(byClass(render(), 'connection-status').props.children, key);
     } finally {

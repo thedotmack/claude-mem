@@ -1,5 +1,5 @@
 import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.ts'
-import { SETUP_TOOLS, type SetupTool } from './agent-connections'
+import { canonicalCodingAgentId, SETUP_TOOLS, type SetupTool } from './agent-connections'
 // What the funnel screens show. Every screen reads it through props; nothing here is made up.
 // The live source fills it from the worker (prompt scan, extraction, setup state); `?source=sample` loads
 // setup-sample.ts instead, and only then.
@@ -109,6 +109,27 @@ export function toSetupFailure(error: unknown): SetupFailure {
 
 export type { MemoryResult } from './setup-search'
 
+export type RemoteAgentConnectStatus =
+  | 'connected'
+  | 'updated'
+  | 'preserved_custom'
+  | 'needs_oauth'
+  | 'skipped_jsonc'
+  | 'unsupported'
+  | 'failed'
+
+export interface RemoteAgentConnectReceipt {
+  id: string
+  normalizedId: string | null
+  status: RemoteAgentConnectStatus
+  path?: string
+  fallbackCommand?: string
+  reason?: string
+}
+
+/** Bounded exponential backoff schedule (ms) for transient loopback transport hiccups (never used for upload=true consent). */
+export const SETUP_LOOPBACK_RETRY_DELAYS_MS = [250, 750, 2000] as const
+
 export interface SetupData {
   connectionError: string | null
   /** Whether the connection error got no answer at all or a refusal; null with no error. */
@@ -125,6 +146,10 @@ export interface SetupData {
   /** `null` until an installer reports. */
   installer: SetupInstallerView | null
   alreadyPro: boolean
+  /** True when the worker holds a personal read-only remote MCP token locally (token itself is never sent to UI). */
+  hasMcpToken: boolean
+  /** True when this machine is a TeamBrain seat-only account (connects via OAuth only). */
+  teambrainSeat: boolean
   /** Finish Setup tool ids found on this machine; they come pre-ticked. */
   detectedTools: string[]
   /** claude-mem observation history that could be imported. `null` for new installs. */
@@ -140,6 +165,8 @@ export interface SetupChoice { branch: SetupBranch; memoryBilling: SetupMemoryBi
 export interface SetupSource {
   readonly kind: 'local' | 'sample'
   subscribe(onData: (data: SetupData) => void): () => void
+  /** Explicitly reconnects to the local worker after a loopback transport failure. */
+  reconnect?: () => Promise<void>
   /** Explicitly retries a stopped installation; first-use resume never carries this intent. */
   resume(): Promise<void>
   configureInstall(selection: SetupInstallSelection): Promise<void>
@@ -155,6 +182,8 @@ export interface SetupSource {
   choose(choice: SetupChoice, openCheckout?: boolean): Promise<void>
   /** Asks the installer holding the On The Go sign-in to open checkout (POST /api/setup/checkout). */
   checkout(): Promise<void>
+  /** Auto-connects detected local coding agents to remote CMEM MCP using the worker's local read-only token. */
+  connectRemoteAgents?: (agents: string[]) => Promise<RemoteAgentConnectReceipt[]>
   /** Finishes setup for this machine with the tools picked on Finish Setup; the terminal exits (POST /api/setup/complete). */
   complete(tools: string[], telemetry?: SetupEvent[]): Promise<void>
   /** Uploads this machine's observations to the CMEM account (POST /api/setup/import). Only the person's press calls it. */
@@ -182,6 +211,8 @@ export const EMPTY_SETUP_DATA: SetupData = {
   checkout: null,
   installer: null,
   alreadyPro: false,
+  hasMcpToken: false,
+  teambrainSeat: false,
   detectedTools: [],
   history: null,
   historyImport: null,
@@ -219,6 +250,8 @@ interface WorkerSetupState {
   choice?: SetupData['choice']
   install?: SetupInstallState | null
   status: SetupStatus; alreadyPro: boolean
+  hasMcpToken?: boolean
+  teambrainSeat?: boolean
   /** `deviceCodeWaiting`: the code itself is read from the origin-guarded route (readDeviceCode). */
   checkout?: { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; deviceCodeWaiting?: true; url?: string | null } | null
   installer?: SetupInstallerView | null
@@ -263,6 +296,37 @@ async function workerJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 const postJson = <T>(url: string, body: unknown, signal?: AbortSignal) => workerJson<T>(url, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
+function isTransientLoopbackError(error: unknown): boolean {
+  if (!(error instanceof SetupRequestError)) return false
+  if (error.kind === 'unreachable') return true
+  return error.status === 502 || error.status === 503 || error.status === 504
+}
+
+async function workerJsonWithRetry<T>(
+  url: string,
+  init: RequestInit | undefined,
+  options: { delaysMs: readonly number[]; jitter: boolean; shouldStop: () => boolean },
+): Promise<T> {
+  let attempt = 0
+  for (;;) {
+    try {
+      return await workerJson<T>(url, init)
+    } catch (error) {
+      if (!isTransientLoopbackError(error) || attempt >= options.delaysMs.length || options.shouldStop()) {
+        throw error
+      }
+      const baseDelay = options.delaysMs[attempt]
+      attempt += 1
+      const jitterMs = options.jitter && baseDelay > 0 ? Math.floor(Math.random() * Math.max(1, Math.floor(baseDelay * 0.15))) : 0
+      const waitMs = baseDelay + jitterMs
+      if (waitMs > 0) {
+        await new Promise<void>((resolve) => { setTimeout(resolve, waitMs) })
+      }
+      if (options.shouldStop()) throw error
+    }
+  }
+}
+
 /** Whether this machine still has the funnel to go through. A worker without the endpoint (older) has nothing to show. */
 export async function setupPending(): Promise<boolean> {
   const response = await fetch('/api/setup/state', { cache: 'no-store' })
@@ -288,6 +352,7 @@ let preferenceReady: Promise<void> = Promise.resolve()
 let retryLocalScan: (() => Promise<void>) | null = null
 /** Ends the 98% wait at once, set while the page is subscribed; the refresh keeps running. */
 let continueLocalScan: (() => Promise<void>) | null = null
+let reconnectLocalWorker: (() => Promise<void>) | null = null
 let acknowledgeInstallConnection: (() => void) | null = null
 /** Sends an import start or stop and shows the worker's answer (set while the page is subscribed). */
 let sendImportRequest: ((url: string) => Promise<void>) | null = null
@@ -308,245 +373,310 @@ async function saveNote(note: ReturnType<typeof noteFor>, handoff = false): Prom
 
 /**
  * The local worker: the prompt scan (started here when it has not run, then followed on the work view's event
- * stream), the setup state, and the Reveal's sets from the work view snapshot. Search and import land in funnel
- * Phases 9-10; until then those parts stay empty.
+ * stream), the setup state, and the Reveal's sets from the work view snapshot. Transient loopback hiccups retry
+ * with bounded exponential backoff (`SETUP_LOOPBACK_RETRY_DELAYS_MS`) and surface in `connectionError` without
+ * misclassifying a transport blip as `scan.phase = 'failed'`.
  */
-export const localSetupSource: SetupSource = {
-  kind: 'local',
-  subscribe(onData) {
-    let data = EMPTY_SETUP_DATA
-    let closed = false
-    let scanRevision = 0
-    let stateRevision = 0
-    let importRevision = 0
-    let ready!: () => void
-    preferenceReady = new Promise<void>((resolve) => { ready = resolve })
-    const publish = (changes: Partial<SetupData>) => { if (closed) return; data = { ...data, ...changes }; onData(data) }
-    const applyScan = (scan: WorkerScanState) => {
-      scanRevision++
-      appliedImproveProduct = scan.improveProduct ?? false
-      publish({
-        scan: toScanView(scan),
-        recentPrompts: scan.recentPrompts ?? [],
-        // Finish Setup pre-ticks the tools the scan found on this machine.
-        detectedTools: scan.agents.filter((agent) => agent.detected).map((agent) => agent.id).filter((id) => SETUP_TOOLS.some((tool) => tool.id === id)),
-      })
-    }
-    // The device code of the pairing the open checkout waits on. The setup state only says one waits (any localhost
-    // page can read it), so the code comes from the guarded route; only the newest read counts.
-    let deviceCodeRevision = 0
-    const DEVICE_CODE_RETRY_MS = 2_000
-    const isPendingCheckout = (state: SetupCheckoutState | undefined): boolean => state === 'waiting' || state === 'requested'
-    const readDeviceCode = async (revision = ++deviceCodeRevision) => {
-      try {
-        const { userCode, expiresAt } = await workerJson<{ userCode: string; expiresAt: string | null }>('/api/setup/checkout/device-code')
-        if (closed || revision !== deviceCodeRevision || !isPendingCheckout(data.checkout?.state)) return
-        publish({ checkout: { ...data.checkout!, userCode, expiresAt } })
-      } catch (error) {
-        if (closed || revision !== deviceCodeRevision || !isPendingCheckout(data.checkout?.state)) return
-        // Only a 404 means no code waits any more, so the shown one goes. Any other failure keeps it.
-        if (error instanceof SetupRequestError && error.kind === 'refused' && error.status === 404) {
-          publish({ checkout: { ...data.checkout!, userCode: null, expiresAt: null } })
-          return
+export function createLocalSetupSource(options: { retryDelaysMs?: readonly number[]; jitter?: boolean } = {}): SetupSource {
+  const retryDelaysMs = options.retryDelaysMs ?? SETUP_LOOPBACK_RETRY_DELAYS_MS
+  const jitter = options.jitter ?? true
+  return {
+    kind: 'local',
+    subscribe(onData) {
+      let data = EMPTY_SETUP_DATA
+      let closed = false
+      let scanRevision = 0
+      let stateRevision = 0
+      let importRevision = 0
+      let ready!: () => void
+      preferenceReady = new Promise<void>((resolve) => { ready = resolve })
+      const publish = (changes: Partial<SetupData>) => { if (closed) return; data = { ...data, ...changes }; onData(data) }
+      const applyScan = (scan: WorkerScanState) => {
+        scanRevision++
+        appliedImproveProduct = scan.improveProduct ?? false
+        const detectedIds = scan.agents
+          .filter((agent) => agent.detected)
+          .map((agent) => canonicalCodingAgentId(agent.id) ?? agent.id)
+          .filter((id) => SETUP_TOOLS.some((tool) => tool.id === id))
+        publish({
+          scan: toScanView(scan),
+          recentPrompts: scan.recentPrompts ?? [],
+          // Finish Setup pre-ticks the tools the scan found on this machine.
+          detectedTools: [...new Set(detectedIds)],
+        })
+      }
+      // The device code of the pairing the open checkout waits on. The setup state only says one waits (any localhost
+      // page can read it), so the code comes from the guarded route; only the newest read counts.
+      let deviceCodeRevision = 0
+      const DEVICE_CODE_RETRY_MS = 2_000
+      const isPendingCheckout = (state: SetupCheckoutState | undefined): boolean => state === 'waiting' || state === 'requested'
+      const readDeviceCode = async (revision = ++deviceCodeRevision) => {
+        try {
+          const { userCode, expiresAt } = await workerJson<{ userCode: string; expiresAt: string | null }>('/api/setup/checkout/device-code')
+          if (closed || revision !== deviceCodeRevision || !isPendingCheckout(data.checkout?.state)) return
+          publish({ checkout: { ...data.checkout!, userCode, expiresAt } })
+        } catch (error) {
+          if (closed || revision !== deviceCodeRevision || !isPendingCheckout(data.checkout?.state)) return
+          // Only a 404 means no code waits any more, so the shown one goes. Any other failure keeps it.
+          if (error instanceof SetupRequestError && error.kind === 'refused' && error.status === 404) {
+            publish({ checkout: { ...data.checkout!, userCode: null, expiresAt: null } })
+            return
+          }
+          // Frames only come on state changes, so a page still without a code asks again after each failed read. The
+          // tries have no count cap: an answer (a code or a 404), a newer read or frame, the checkout no longer
+          // waiting, or the page closing ends them (the checks above), and each try is one read of the local worker.
+          if (data.checkout?.userCode) return
+          setTimeout(() => { void readDeviceCode(revision) }, DEVICE_CODE_RETRY_MS)
         }
-        // Frames only come on state changes, so a page still without a code asks again after each failed read. The
-        // tries have no count cap: an answer (a code or a 404), a newer read or frame, the checkout no longer
-        // waiting, or the page closing ends them (the checks above), and each try is one read of the local worker.
-        if (data.checkout?.userCode) return
-        setTimeout(() => { void readDeviceCode(revision) }, DEVICE_CODE_RETRY_MS)
       }
-    }
-    const applyState = (state: WorkerSetupState) => {
-      stateRevision++
-      const codeWaiting = isPendingCheckout(state.checkout?.state) && state.checkout?.deviceCodeWaiting === true
-      // Until the read answers, a waiting or reopening checkout keeps the code it showed, so the page does not flicker on each frame.
-      const shown = codeWaiting && isPendingCheckout(data.checkout?.state) ? data.checkout : null
-      const userCode = shown?.userCode ?? null
-      const expiresAt = shown?.expiresAt ?? null
-      if (codeWaiting) void readDeviceCode()
-      else deviceCodeRevision++
-      publish({
-      connectionError: null,
-      connectionErrorKind: null,
-      choice: state.choice ?? null,
-      install: state.install ?? null,
-      alreadyPro: state.alreadyPro,
-      checkout: state.checkout ? {
-        state: state.checkout.state,
-        error: state.checkout.error,
-        ...(state.checkout.failure ? { failure: state.checkout.failure } : {}),
-        userCode,
-        expiresAt,
-        url: state.checkout.url ?? null,
-      } : null,
-      installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
-      // Nothing to bring along on a new install: the import offer stays hidden.
-      history: state.history && state.history.observations > 0 ? state.history : null,
-      historyImport: toHistoryImport(state.historyImport),
-      })
-      void ensureScanStarted()
-    }
-    // The upload's own words, its `setup-import` frames and a request's answer, count, so an older answer never wins.
-    // The worker sends such a frame for every change, the one a request makes included, so dropping an answer that a
-    // frame overtook loses nothing. A `setup-state` frame does not count: it copies the upload as it was whenever the
-    // setup state was written, which can be before the request was sent, so a start's answer must not lose to it.
-    const applyImport = (run: WorkerHistoryImport | null | undefined) => {
-      importRevision++
-      publish({ historyImport: toHistoryImport(run) })
-    }
-    // Goals, work and rules land in the work view snapshot as the extraction saves each one.
-    const applySnapshot = (snapshot: SnapshotWithSetup) => {
-      const extraction = snapshot.setup?.extraction ?? null
-      const goals = snapshot.goals ? [...snapshot.goals.areas, ...snapshot.goals.asks].map((item) => item.title) : []
-      publish({
-        reveal: revealFromSnapshot(snapshot),
-        extraction: extraction && { state: extraction.state, step: extraction.step },
-        // "What's next?" chips: the person's own goals and open asks.
-        suggestions: [...new Set(goals)].slice(0, 4),
-      })
-    }
-    onData(data)
-    const stream = new EventSource('/api/work-view/events')
-    // A frame that is not a JSON object is skipped with a warning, not thrown:
-    // these listeners run outside React's error boundaries (see parseSseFrame).
-    const onFrame = <T>(event: Event, apply: (frame: T) => void, isShaped: (frame: Record<string, unknown>) => boolean = () => true): void => {
-      applySseFrame(event.type, (event as MessageEvent<string>).data, apply, isShaped)
-    }
-    // applyScan reads scan.agents, so a scan frame without that list is skipped.
-    stream.addEventListener('setup-scan', (event) => onFrame<WorkerScanState>(event, applyScan, (frame) => Array.isArray(frame.agents)))
-    stream.addEventListener('setup-state', (event) => onFrame<WorkerSetupState>(event, applyState))
-    stream.addEventListener('setup-import', (event) => onFrame<WorkerHistoryImport>(event, applyImport))
-    stream.addEventListener('work-view', (event) => onFrame<SnapshotWithSetup>(event, applySnapshot, (frame) =>
-      Array.isArray(frame.humanRequests) && Array.isArray(frame.agents)
-      && typeof (frame.source as { connected?: unknown } | null)?.connected === 'boolean'))
-    const startScan = async () => {
-      const revision = scanRevision
-      const started = await postJson<WorkerScanState>('/api/setup/scan', desiredImproveProduct === undefined ? {} : { improveProduct: desiredImproveProduct })
-      if (!closed && scanRevision === revision) applyScan(started)
-    }
-    // The page's Continue at 98%: the worker finishes the wait and answers the finished scan, which the page shows
-    // before it moves on. The refresh itself keeps running in the background.
-    const continueScan = async () => {
-      const continued = await postJson<WorkerScanState>('/api/setup/scan/continue', {})
-      // Unlike a start, this answer is newer than every frame before it: the worker only answers after it finished
-      // the wait, so applying it unconditionally is what lets the page leave the scan on the same click.
-      if (!closed) applyScan(continued)
-    }
-    let initialScanLoaded = false
-    let startingScan = false
-    const ensureScanStarted = async () => {
-      if (!initialScanLoaded || startingScan || closed || data.scan.phase !== 'idle'
-        || (data.choice && choiceResumable(data.installer?.stage, !!data.checkout))
-        || data.install === undefined || (data.install && data.install.status !== 'ready')) return
-      startingScan = true
-      try { await startScan() }
-      catch (error) {
-        const failure = toSetupFailure(error)
-        if (!closed) publish({ scan: { ...data.scan, phase: 'failed', error: failure.detail, errorKind: failure.kind } })
+      const applyState = (state: WorkerSetupState) => {
+        stateRevision++
+        const codeWaiting = isPendingCheckout(state.checkout?.state) && state.checkout?.deviceCodeWaiting === true
+        // Until the read answers, a waiting or reopening checkout keeps the code it showed, so the page does not flicker on each frame.
+        const shown = codeWaiting && isPendingCheckout(data.checkout?.state) ? data.checkout : null
+        const userCode = shown?.userCode ?? null
+        const expiresAt = shown?.expiresAt ?? null
+        if (codeWaiting) void readDeviceCode()
+        else deviceCodeRevision++
+        publish({
+          connectionError: null,
+          connectionErrorKind: null,
+          choice: state.choice ?? null,
+          install: state.install ?? null,
+          alreadyPro: state.alreadyPro,
+          hasMcpToken: state.hasMcpToken === true && state.teambrainSeat !== true,
+          teambrainSeat: state.teambrainSeat === true,
+          checkout: state.checkout ? {
+            state: state.checkout.state,
+            error: state.checkout.error,
+            ...(state.checkout.failure ? { failure: state.checkout.failure } : {}),
+            userCode,
+            expiresAt,
+            url: state.checkout.url ?? null,
+          } : null,
+          installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
+          // Nothing to bring along on a new install: the import offer stays hidden.
+          history: state.history && state.history.observations > 0 ? state.history : null,
+          historyImport: toHistoryImport(state.historyImport),
+        })
+        void ensureScanStarted()
       }
-      finally { startingScan = false }
-    }
-    const acknowledgeConnection = () => {
-      publish({ connectionError: null, connectionErrorKind: null })
-      void ensureScanStarted()
-    }
-    acknowledgeInstallConnection = acknowledgeConnection
-    // Retrying may repeat hosted extraction, so only the page's explicit action invokes this.
-    retryLocalScan = startScan
-    continueLocalScan = continueScan
-    // The answer is the run as the worker held it when it took the request, so the page knows at once that the upload
-    // runs or stopped, whichever of the answer and the event stream arrives first. An upload frame after the request is
-    // at least as new (above).
-    const importRequest = async (url: string) => {
-      const revision = importRevision
-      const answer = await postJson<WorkerHistoryImport>(url, {})
-      if (!closed && importRevision === revision) applyImport(answer)
-    }
-    sendImportRequest = importRequest
-    let requestedAtRevision = scanRevision
-    const requestedStateRevision = stateRevision
-    void (async () => {
-      const [scan, state] = await Promise.all([workerJson<WorkerScanState>('/api/setup/scan'), workerJson<WorkerSetupState>('/api/setup/state')])
-      if (closed) return
-      if (stateRevision === requestedStateRevision) applyState(state)
-      // The event stream can advance while GET or POST is in flight. Never restore an older phase or preference.
-      if (scanRevision === requestedAtRevision) applyScan(scan)
-      initialScanLoaded = true
-      requestedAtRevision = scanRevision
-      // A failed installer connection is not a failed scan. Keep the actual scan
-      // state so an explicit retry can continue as soon as installation is ready.
-      if (hasPendingInstallSetup(state)) {
-        try { await postJson('/api/setup/resume', {}) }
+      // The upload's own words, its `setup-import` frames and a request's answer, count, so an older answer never wins.
+      // The worker sends such a frame for every change, the one a request makes included, so dropping an answer that a
+      // frame overtook loses nothing. A `setup-state` frame does not count: it copies the upload as it was whenever the
+      // setup state was written, which can be before the request was sent, so a start's answer must not lose to it.
+      const applyImport = (run: WorkerHistoryImport | null | undefined) => {
+        importRevision++
+        publish({ historyImport: toHistoryImport(run) })
+      }
+      // Goals, work and rules land in the work view snapshot as the extraction saves each one.
+      const applySnapshot = (snapshot: SnapshotWithSetup) => {
+        const extraction = snapshot.setup?.extraction ?? null
+        const goals = snapshot.goals ? [...snapshot.goals.areas, ...snapshot.goals.asks].map((item) => item.title) : []
+        publish({
+          reveal: revealFromSnapshot(snapshot),
+          extraction: extraction && { state: extraction.state, step: extraction.step },
+          // "What's next?" chips: the person's own goals and open asks.
+          suggestions: [...new Set(goals)].slice(0, 4),
+        })
+      }
+      onData(data)
+      const stream = new EventSource('/api/work-view/events')
+      // A frame that is not a JSON object is skipped with a warning, not thrown:
+      // these listeners run outside React's error boundaries (see parseSseFrame).
+      const onFrame = <T>(event: Event, apply: (frame: T) => void, isShaped: (frame: Record<string, unknown>) => boolean = () => true): void => {
+        applySseFrame(event.type, (event as MessageEvent<string>).data, apply, isShaped)
+      }
+      // applyScan reads scan.agents, so a scan frame without that list is skipped.
+      stream.addEventListener('setup-scan', (event) => onFrame<WorkerScanState>(event, applyScan, (frame) => Array.isArray(frame.agents)))
+      stream.addEventListener('setup-state', (event) => onFrame<WorkerSetupState>(event, applyState))
+      stream.addEventListener('setup-import', (event) => onFrame<WorkerHistoryImport>(event, applyImport))
+      stream.addEventListener('work-view', (event) => onFrame<SnapshotWithSetup>(event, applySnapshot, (frame) =>
+        Array.isArray(frame.humanRequests) && Array.isArray(frame.agents)
+        && typeof (frame.source as { connected?: unknown } | null)?.connected === 'boolean'))
+
+      const startScan = async (withRetry = false) => {
+        const revision = scanRevision
+        const body = desiredImproveProduct === undefined ? {} : { improveProduct: desiredImproveProduct }
+        const started = withRetry
+          ? await workerJsonWithRetry<WorkerScanState>('/api/setup/scan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }, { delaysMs: retryDelaysMs, jitter, shouldStop: () => closed || scanRevision !== revision })
+          : await postJson<WorkerScanState>('/api/setup/scan', body)
+        if (!closed && scanRevision === revision) applyScan(started)
+      }
+      // The page's Continue at 98%: the worker finishes the wait and answers the finished scan, which the page shows
+      // before it moves on. The refresh itself keeps running in the background.
+      const continueScan = async () => {
+        const continued = await postJson<WorkerScanState>('/api/setup/scan/continue', {})
+        // Unlike a start, this answer is newer than every frame before it: the worker only answers after it finished
+        // the wait, so applying it unconditionally is what lets the page leave the scan on the same click.
+        if (!closed) applyScan(continued)
+      }
+      let initialScanLoaded = false
+      let startingScan = false
+      const ensureScanStarted = async () => {
+        if (!initialScanLoaded || startingScan || closed || data.scan.phase !== 'idle'
+          || (data.choice && choiceResumable(data.installer?.stage, !!data.checkout))
+          || data.install === undefined || (data.install && data.install.status !== 'ready')) return
+        startingScan = true
+        try { await startScan(true) }
         catch (error) {
           const failure = toSetupFailure(error)
+          if (closed) return
+          // Keep frontend loopback transport blips in connectionError so we never fire spurious scan_failed telemetry.
+          if (failure.kind === 'unreachable') {
+            publish({ connectionError: failure.detail, connectionErrorKind: 'unreachable' })
+          } else {
+            publish({ scan: { ...data.scan, phase: 'failed', error: failure.detail, errorKind: failure.kind } })
+          }
+        }
+        finally { startingScan = false }
+      }
+      const syncFromWorker = async (isReconnect = false): Promise<void> => {
+        const requestedScanRevision = scanRevision
+        const requestedStateRevision = stateRevision
+        const [scan, state] = await Promise.all([
+          workerJsonWithRetry<WorkerScanState>('/api/setup/scan', undefined, {
+            delaysMs: retryDelaysMs, jitter, shouldStop: () => closed || scanRevision !== requestedScanRevision,
+          }),
+          workerJsonWithRetry<WorkerSetupState>('/api/setup/state', undefined, {
+            delaysMs: retryDelaysMs, jitter, shouldStop: () => closed || stateRevision !== requestedStateRevision,
+          }),
+        ])
+        if (closed) return
+        if (stateRevision === requestedStateRevision) applyState(state)
+        // The event stream can advance while GET or POST is in flight. Never restore an older phase or preference.
+        if (scanRevision === requestedScanRevision) applyScan(scan)
+        initialScanLoaded = true
+        if (!isReconnect && hasPendingInstallSetup(state)) {
+          try { await postJson('/api/setup/resume', {}) }
+          catch (error) {
+            const failure = toSetupFailure(error)
+            if (!closed) publish({ connectionError: failure.detail, connectionErrorKind: failure.kind })
+          }
+        }
+        await ensureScanStarted()
+      }
+
+      // Reconcile state & scan whenever EventSource reconnects after a loopback drop (common on Windows).
+      let streamOpenedOnce = false
+      stream.addEventListener('open', () => {
+        if (closed) return
+        if (!streamOpenedOnce) {
+          streamOpenedOnce = true
+          if (data.connectionError === null) return
+        }
+        void syncFromWorker(true).catch(() => { /* Keep existing state; EventSource retries again on next drop. */ })
+      })
+
+      const acknowledgeConnection = () => {
+        publish({ connectionError: null, connectionErrorKind: null })
+        void ensureScanStarted()
+      }
+      acknowledgeInstallConnection = acknowledgeConnection
+      // Retrying may repeat hosted extraction, so only the page's explicit action invokes this.
+      retryLocalScan = () => startScan(false)
+      continueLocalScan = continueScan
+      const reconnect = async () => {
+        try {
+          await syncFromWorker(true)
+        } catch (error) {
+          const failure = toSetupFailure(error)
           if (!closed) publish({ connectionError: failure.detail, connectionErrorKind: failure.kind })
+          throw error
         }
       }
-      await ensureScanStarted()
-    })().catch((error: unknown) => {
-      // A late startup error must not replace progress or results already received from the stream.
-      if (!closed && (scanRevision === requestedAtRevision || data.scan.phase === 'idle')) {
-        const failure = toSetupFailure(error)
-        // The page shows this once: in the stopped scan when the scan screen is up, otherwise above the heading.
-        // `install` stays as the worker last said (undefined when it never answered): the page shows the stopped scan
-        // without claiming the installation finished.
-        publish({ connectionError: failure.detail, connectionErrorKind: failure.kind, scan: { ...data.scan, phase: 'failed', error: failure.detail, errorKind: failure.kind } })
+      reconnectLocalWorker = reconnect
+      // The answer is the run as the worker held it when it took the request, so the page knows at once that the upload
+      // runs or stopped, whichever of the answer and the event stream arrives first. An upload frame after the request is
+      // at least as new (above).
+      const importRequest = async (url: string) => {
+        const revision = importRevision
+        const answer = await postJson<WorkerHistoryImport>(url, {})
+        if (!closed && importRevision === revision) applyImport(answer)
       }
-    }).finally(ready)
-    return () => {
-      closed = true
-      if (retryLocalScan === startScan) retryLocalScan = null
-      if (continueLocalScan === continueScan) continueLocalScan = null
-      if (acknowledgeInstallConnection === acknowledgeConnection) acknowledgeInstallConnection = null
-      if (sendImportRequest === importRequest) sendImportRequest = null
-      stream.close()
-      ready()
-    }
-  },
-  async resume() { await postJson('/api/setup/resume', { retry: true }); acknowledgeInstallConnection?.() },
-  async configureInstall(selection) { await postJson('/api/setup/install', selection); acknowledgeInstallConnection?.() },
-  async retryScan() {
-    // Nothing was sent: the page has no connection to start from, so its words are the page's own (reload).
-    if (!retryLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
-    await retryLocalScan()
-  },
-  async continueScan() {
-    if (!continueLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
-    await continueLocalScan()
-  },
-  async setImproveProduct(improveProduct) {
-    desiredImproveProduct = improveProduct
-    const initialized = preferenceReady
-    const write = preferenceWrite.then(async () => {
-      // Buffer early clicks until GET/start establishes the scan. It starts with the latest choice
-      // immediately; an older preference request must not arrive later and overwrite that choice.
-      await initialized
-      // Start may already have accepted this value; a redundant POST after upload would report a false failure.
-      if (desiredImproveProduct === improveProduct && appliedImproveProduct !== improveProduct) {
-        const scan = await postJson<WorkerScanState>('/api/setup/scan/preferences', { improveProduct })
-        appliedImproveProduct = scan.improveProduct ?? improveProduct
+      sendImportRequest = importRequest
+      const initialScanRev = scanRevision
+      const initialStateRev = stateRevision
+      void syncFromWorker(false).catch((error: unknown) => {
+        // A late startup error must not replace progress or results already received from the stream.
+        if (!closed && scanRevision === initialScanRev && stateRevision === initialStateRev) {
+          const failure = toSetupFailure(error)
+          // Keep connectionError strictly separate from scan.phase = 'failed' so transient loopback drops
+          // never mark the local scan failed or emit spurious scan_failed telemetry.
+          publish({ connectionError: failure.detail, connectionErrorKind: failure.kind })
+        }
+      }).finally(ready)
+      return () => {
+        closed = true
+        if (retryLocalScan !== null) retryLocalScan = null
+        if (continueLocalScan === continueScan) continueLocalScan = null
+        if (reconnectLocalWorker === reconnect) reconnectLocalWorker = null
+        if (acknowledgeInstallConnection === acknowledgeConnection) acknowledgeInstallConnection = null
+        if (sendImportRequest === importRequest) sendImportRequest = null
+        stream.close()
+        ready()
       }
-    })
-    preferenceWrite = write.catch(() => {})
-    await write
-  },
-  async confirmUpload(upload, agents, improveProduct) { await postJson('/api/setup/scan/consent', { upload, ...(agents ? { agents } : {}), ...(improveProduct === undefined ? {} : { improveProduct }) }) },
-  async choose(choice, openCheckout) { await postJson('/api/setup/choice', { ...choice, ...(openCheckout ? { openCheckout: true } : {}) }) },
-  async checkout() { await postJson('/api/setup/checkout', {}) },
-  async complete(tools, telemetry) { await postJson('/api/setup/complete', { tools, ...(telemetry?.length ? { telemetry } : {}) }) },
-  async startHistoryImport() { await askImport('/api/setup/import') },
-  async stopHistoryImport() { await askImport('/api/setup/import/stop') },
-  async search(query) { return toMemoryResults(await workerJson<WorkerSearchResult>(searchUrl(query))) },
-  // The handoff waits for a receipt before leaving setup. A stalled worker must release navigation and keep the draft.
-  saveHandoff: note => saveNote(note, true),
-  keepNote: (record, text) => saveNote(noteFor(record, text)),
-  async forgetNote(id) { await workerJson(`/api/observation/${id}`, { method: 'DELETE' }) },
+    },
+    async reconnect() {
+      if (!reconnectLocalWorker) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
+      await reconnectLocalWorker()
+    },
+    async resume() { await postJson('/api/setup/resume', { retry: true }); acknowledgeInstallConnection?.() },
+    async configureInstall(selection) { await postJson('/api/setup/install', selection); acknowledgeInstallConnection?.() },
+    async retryScan() {
+      // Nothing was sent: the page has no connection to start from, so its words are the page's own (reload).
+      if (!retryLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
+      await retryLocalScan()
+    },
+    async continueScan() {
+      if (!continueLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
+      await continueLocalScan()
+    },
+    async setImproveProduct(improveProduct) {
+      desiredImproveProduct = improveProduct
+      const initialized = preferenceReady
+      const write = preferenceWrite.then(async () => {
+        // Buffer early clicks until GET/start establishes the scan. It starts with the latest choice
+        // immediately; an older preference request must not arrive later and overwrite that choice.
+        await initialized
+        // Start may already have accepted this value; a redundant POST after upload would report a false failure.
+        if (desiredImproveProduct === improveProduct && appliedImproveProduct !== improveProduct) {
+          const scan = await postJson<WorkerScanState>('/api/setup/scan/preferences', { improveProduct })
+          appliedImproveProduct = scan.improveProduct ?? improveProduct
+        }
+      })
+      preferenceWrite = write.catch(() => {})
+      await write
+    },
+    // Never auto-retry upload=true consent: explicit user consent only.
+    async confirmUpload(upload, agents, improveProduct) { await postJson('/api/setup/scan/consent', { upload, ...(agents ? { agents } : {}), ...(improveProduct === undefined ? {} : { improveProduct }) }) },
+    async choose(choice, openCheckout) { await postJson('/api/setup/choice', { ...choice, ...(openCheckout ? { openCheckout: true } : {}) }) },
+    async checkout() { await postJson('/api/setup/checkout', {}) },
+    async connectRemoteAgents(agents) {
+      const response = await postJson<{ results: RemoteAgentConnectReceipt[] }>('/api/setup/remote-agents', { agents })
+      return response.results
+    },
+    async complete(tools, telemetry) { await postJson('/api/setup/complete', { tools, ...(telemetry?.length ? { telemetry } : {}) }) },
+    async startHistoryImport() { await askImport('/api/setup/import') },
+    async stopHistoryImport() { await askImport('/api/setup/import/stop') },
+    async search(query) { return toMemoryResults(await workerJson<WorkerSearchResult>(searchUrl(query))) },
+    // The handoff waits for a receipt before leaving setup. A stalled worker must release navigation and keep the draft.
+    saveHandoff: note => saveNote(note, true),
+    keepNote: (record, text) => saveNote(noteFor(record, text)),
+    async forgetNote(id) { await workerJson(`/api/observation/${id}`, { method: 'DELETE' }) },
+  }
 }
+
+export const localSetupSource: SetupSource = createLocalSetupSource()
 
 /** D6 plan prices, in cents. Plan prices only, never per-run spend. */
 export const PLAN = { name: 'CMEM Pro', monthlyCents: 3000, cloudSyncCents: 1200 } as const
 
-export { CMEM_MCP_URL, SETUP_TOOLS, type SetupTool } from './agent-connections'
+export { CMEM_CONNECT_FINISH_URL, CMEM_MCP_URL, CMEM_TEAMBRAIN_CONNECT_URL, CODING_AGENT_LABELS, REMOTE_CODING_AGENT_IDS, SETUP_TOOLS, canonicalCodingAgentId, collectDetectedCodingAgents, type DetectedCodingAgent, type RemoteCodingAgentId, type SetupTool } from './agent-connections'
 
 /** The install selection is authoritative; cloud readers remain an optional next step. */
 export function setupToolsForInstall(install: SetupInstallState | null | undefined): SetupTool[] {

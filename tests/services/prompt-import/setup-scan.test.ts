@@ -372,6 +372,41 @@ describe('setup prompt scan', () => {
     expect(uploads).toBe(1);
   });
 
+  it('confirmUpload is idempotent when already done (no 409 on double-click / stale SSE)', async () => {
+    hookRecorded('claude', 'session-idem', 'alpha', 'a prompt', '2026-10-05T09:00:00.000Z');
+    const scan = setupScan();
+    scan.setExtractor(async () => {});
+    scan.start();
+    await scan.finished();
+    const first = await scan.confirmUpload(false);
+    expect(first).toMatchObject({ phase: 'done', done: true, uploadedAgents: [] });
+    const duplicate = await scan.confirmUpload(false);
+    expect(duplicate).toMatchObject({ phase: 'done', done: true, uploadedAgents: [] });
+  });
+
+  it('declining upload never fails setup even if the empty local-only receipt throws', async () => {
+    hookRecorded('claude', 'session-decline-resilient', 'alpha', 'a prompt', '2026-10-05T09:00:00.000Z');
+    const scan = setupScan();
+    scan.setExtractor(async () => { throw new Error('disk hiccup'); });
+    scan.start();
+    await scan.finished();
+    const done = await scan.confirmUpload(false);
+    expect(done).toMatchObject({ phase: 'done', done: true, error: null, uploadedAgents: [] });
+  });
+
+  it('confirmUpload(false) after an upload failure lets the user continue locally without 409', async () => {
+    hookRecorded('claude', 'session-fail-then-skip', 'alpha', 'a prompt', '2026-10-05T09:00:00.000Z');
+    const scan = setupScan();
+    scan.setExtractor(async prompts => {
+      if (prompts.length) throw new Error('network timeout');
+    });
+    scan.start();
+    await scan.finished();
+    expect((await scan.confirmUpload(true)).phase).toBe('failed');
+    const recovered = await scan.confirmUpload(false);
+    expect(recovered).toMatchObject({ phase: 'done', done: true, error: null, uploadedAgents: [] });
+  });
+
   it('memory-only prompts get the current tag stripping and redaction before extraction', async () => {
     // Stored while redaction was off; redaction is turned on before setup reads it.
     hookRecorded('claude', 'session-older-than-its-transcript', 'alpha', 'plan the funnel with sk-ABCDEFGHIJ1234567890abcdef <private>my secret</private>', '2026-10-05T09:00:00.000Z');

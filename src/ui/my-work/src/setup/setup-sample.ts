@@ -121,7 +121,9 @@ function sampleData(newInstall: boolean, waitingForAgent: boolean, fail: SampleF
     checkout: null,
     installer: fail === 'installer' ? { stage: 'failed', error: SAMPLE_FAILURE_WORDS.installer } : installer ? { stage: 'waiting-for-choice', error: null } : null,
     alreadyPro: false,
-    detectedTools: ['claude-code', 'codex', 'chatgpt'],
+    hasMcpToken: false,
+    teambrainSeat: false,
+    detectedTools: ['claude-code', 'codex-cli', 'chatgpt'],
     history: newInstall ? null : { projects: 3, sessions: 24, observations: 128 },
     historyImport: null,
     suggestions: GOALS!.map((goal) => goal.title),
@@ -252,7 +254,13 @@ export function createSampleSetupSource(newInstall: boolean, holdScanAtPercent: 
     async checkout() {
       publish({ checkout: { state: 'waiting', error: null, userCode: 'K7QM-4XPT' } })
       const failed = failsOnce('checkout')
-      setTimeout(() => publish({ checkout: failed ? { state: 'failed', error: SAMPLE_FAILURE_WORDS.checkout } : { state: 'paid', error: null } }), 1500)
+      setTimeout(() => publish(failed
+        ? { checkout: { state: 'failed', error: SAMPLE_FAILURE_WORDS.checkout } }
+        : { checkout: { state: 'paid', error: null }, hasMcpToken: true }), 1500)
+    },
+    async reconnect() { publish({ connectionError: null, connectionErrorKind: null }) },
+    async connectRemoteAgents(agents) {
+      return agents.map((id) => ({ id, normalizedId: id, status: 'connected' as const }))
     },
     async complete() {},
     async startHistoryImport() {

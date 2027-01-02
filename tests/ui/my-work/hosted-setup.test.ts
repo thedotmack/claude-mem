@@ -14,9 +14,14 @@ const compiled = buildSync({
       import { ScanScreen } from './src/setup/screens/scan-screen';
       import { RevealScreen } from './src/setup/screens/reveal-screen';
       import { InstallScreen } from './src/setup/screens/install-screen';
+      import { FinishSetupScreen } from './src/setup/screens/finish-setup-screen';
       export const renderReveal = (agents, reveal, extraction, uploadedAgents = null, hostedNotice = null, skipped = false, options = {}) => renderToStaticMarkup(<RevealScreen agents={agents} reveal={reveal} extraction={extraction} uploadedAgents={uploadedAgents} recentPrompts={[]} hostedNotice={hostedNotice} skipped={skipped} onContinue={() => {}} {...options} />);
-      export { localSetupSource, EMPTY_SETUP_DATA, setupPending, setupToolsForInstall, toSetupFailure, SetupRequestError, connectionFailureAbove } from './src/setup/setup-data';
+      export { localSetupSource, createLocalSetupSource, SETUP_LOOPBACK_RETRY_DELAYS_MS, EMPTY_SETUP_DATA, setupPending, setupToolsForInstall, toSetupFailure, SetupRequestError, connectionFailureAbove } from './src/setup/setup-data';
+      export { skipScanToChoice, guardStep, initialFlowState } from './src/setup/setup-flow';
       export const renderInstall = (install) => renderToStaticMarkup(<InstallScreen install={install} onInstall={async () => {}} />);
+      export const renderFinishSetup = (props = {}) => renderToStaticMarkup(
+        <FinishSetupScreen branch="go" tools={[]} selected={[]} onSelect={() => {}} history={null} importStatus="none" importResult={null} stoppingImport={false} onImport={() => {}} onStopImport={() => {}} back={null} onContinue={() => {}} {...props} />
+      );
       export { SAMPLE_REQUESTS } from './src/data';
       export { SAMPLE_FOCUS_AREAS } from './src/data-goals';
       export const renderScan = (scan, preferenceError = null, retrying = false, retryError = null, consentError = null, consentSending = false, extra = {}) => renderToStaticMarkup(
@@ -687,41 +692,159 @@ describe('setup failures in plain words', () => {
     expect(app.toSetupFailure(new app.SetupRequestError('unreachable', 'Load failed')).kind).toBe('unreachable');
   });
 
-  it('marks a first load that never reached the worker as unreachable, in the stopped scan and the connection, and claims no installation', async () => {
+  it('keeps a first load that never reached the worker in connectionError after bounded retries, without falsely marking scan.phase failed or claiming installation', async () => {
     const app = fixture();
-    useNetwork(() => { throw new TypeError('Failed to fetch'); });
+    expect(app.SETUP_LOOPBACK_RETRY_DELAYS_MS).toEqual([250, 750, 2000]);
+    let scanGets = 0;
+    let stateGets = 0;
+    useNetwork((url) => {
+      if (url === '/api/setup/scan') scanGets++;
+      if (url === '/api/setup/state') stateGets++;
+      throw new TypeError('Failed to fetch');
+    });
+    const source = app.createLocalSetupSource({ retryDelaysMs: [1, 1, 1], jitter: false });
     let latest: any;
-    const stop = app.localSetupSource.subscribe((data: any) => { latest = data; });
-    await until(() => latest?.scan.phase === 'failed');
-    expect(latest.connectionError).toBe('Failed to fetch');
+    const stop = source.subscribe((data: any) => { latest = data; });
+    await until(() => latest?.connectionError === 'Failed to fetch' && scanGets === 4 && stateGets === 4);
     expect(latest.connectionErrorKind).toBe('unreachable');
-    expect(latest.scan.error).toBe('Failed to fetch');
-    expect(latest.scan.errorKind).toBe('unreachable');
+    // Frontend loopback blips stay in connectionError — never overwrite scan.phase to 'failed'.
+    expect(latest.scan.phase).toBe('idle');
+    expect(latest.scan.error).toBeNull();
+    // 1 initial attempt + 3 retries = 4 attempts each.
+    expect(scanGets).toBe(4);
+    expect(stateGets).toBe(4);
     // The worker never said whether anything was installed (the step bar must not tick Tools on a guess).
     expect(latest.install).toBeUndefined();
     stop();
   });
 
-  for (const [label, answer, kind] of [
-    ['gets no answer', () => { throw new TypeError('Failed to fetch'); }, 'unreachable'],
-    ['is refused', () => Response.json({ error: 'The prompt scan is unavailable.' }, { status: 503 }), 'refused'],
-  ] as const) {
-    it(`marks the scan stopped as ${kind} when the page's own start ${label}, without a connection failure`, async () => {
-      const app = fixture();
-      useNetwork((url, init) => {
-        if (url === '/api/setup/state') return Response.json({ status: 'pending', alreadyPro: false, install: null });
-        if (url === '/api/setup/scan' && init.method === 'POST') return answer();
+  it('retries transient loopback errors on initial load and scan start, recovers cleanly, and never auto-retries upload=true consent', async () => {
+    const app = fixture();
+    let scanGetAttempts = 0;
+    let scanPostAttempts = 0;
+    let consentPostAttempts = 0;
+    useNetwork((url, init) => {
+      if (url === '/api/setup/state') return Response.json({ status: 'pending', alreadyPro: false, install: null });
+      if (url === '/api/setup/scan' && !init.method) {
+        scanGetAttempts++;
+        if (scanGetAttempts < 3) throw new TypeError('Failed to fetch');
         return Response.json(scan());
-      });
-      let latest: any;
-      const stop = app.localSetupSource.subscribe((data: any) => { latest = data; });
-      await until(() => latest?.scan.phase === 'failed');
-      expect(latest.scan.errorKind).toBe(kind);
-      expect(latest.connectionError).toBeNull();
-      expect(latest.connectionErrorKind).toBeNull();
-      stop();
+      }
+      if (url === '/api/setup/scan' && init.method === 'POST') {
+        scanPostAttempts++;
+        if (scanPostAttempts < 2) return new Response('Starting', { status: 503 });
+        return Response.json(scan({ phase: 'reading', percent: 12 }));
+      }
+      if (url === '/api/setup/scan/consent' && init.method === 'POST') {
+        consentPostAttempts++;
+        throw new TypeError('Failed to fetch');
+      }
+      return Response.json({});
     });
-  }
+    const source = app.createLocalSetupSource({ retryDelaysMs: [1, 1, 1], jitter: false });
+    let latest: any;
+    const stop = source.subscribe((data: any) => { latest = data; });
+    await until(() => latest?.scan.phase === 'reading');
+    expect(scanGetAttempts).toBe(3);
+    expect(scanPostAttempts).toBe(2);
+    expect(latest.connectionError).toBeNull();
+    await expect(source.confirmUpload(true, ['claude-code'])).rejects.toThrow('Failed to fetch');
+    // Consent upload=true is NEVER auto-retried on transient errors.
+    expect(consentPostAttempts).toBe(1);
+    stop();
+  });
+
+  it('surfaces an unreachable scan start in connectionError while marking a non-transient refusal as scan.phase failed', async () => {
+    const app = fixture();
+    useNetwork((url, init) => {
+      if (url === '/api/setup/state') return Response.json({ status: 'pending', alreadyPro: false, install: null });
+      if (url === '/api/setup/scan' && init.method === 'POST') throw new TypeError('Failed to fetch');
+      return Response.json(scan());
+    });
+    const sourceUnreachable = app.createLocalSetupSource({ retryDelaysMs: [1, 1, 1], jitter: false });
+    let latestUnreachable: any;
+    const stop1 = sourceUnreachable.subscribe((data: any) => { latestUnreachable = data; });
+    await until(() => latestUnreachable?.connectionError === 'Failed to fetch');
+    expect(latestUnreachable.connectionErrorKind).toBe('unreachable');
+    expect(latestUnreachable.scan.phase).toBe('idle');
+    stop1();
+
+    useNetwork((url, init) => {
+      if (url === '/api/setup/state') return Response.json({ status: 'pending', alreadyPro: false, install: null });
+      if (url === '/api/setup/scan' && init.method === 'POST') return Response.json({ error: 'The prompt scan is unavailable.' }, { status: 503 });
+      return Response.json(scan());
+    });
+    const sourceRefused = app.createLocalSetupSource({ retryDelaysMs: [1, 1, 1], jitter: false });
+    let latestRefused: any;
+    const stop2 = sourceRefused.subscribe((data: any) => { latestRefused = data; });
+    await until(() => latestRefused?.scan.phase === 'failed');
+    expect(latestRefused.scan.errorKind).toBe('refused');
+    expect(latestRefused.connectionError).toBeNull();
+    expect(latestRefused.connectionErrorKind).toBeNull();
+    stop2();
+  });
+
+  it('re-syncs scan and setup state when EventSource reconnects and clears connectionError', async () => {
+    const app = fixture();
+    let workerUp = false;
+    let stateGets = 0;
+    let scanGets = 0;
+    useNetwork((url, init) => {
+      if (!workerUp) throw new TypeError('Failed to fetch');
+      if (url === '/api/setup/state') {
+        stateGets++;
+        return Response.json({ status: 'pending', alreadyPro: true, hasMcpToken: true, install: null });
+      }
+      if (url === '/api/setup/scan' && !init.method) {
+        scanGets++;
+        return Response.json(scan({ phase: 'done', done: true, percent: 100 }));
+      }
+      if (url === '/api/setup/remote-agents' && init.method === 'POST') {
+        return Response.json({ results: [{ id: 'cursor', status: 'connected', path: '/tmp/mcp.json' }] });
+      }
+      return Response.json({});
+    });
+    const source = app.createLocalSetupSource({ retryDelaysMs: [1, 1, 1], jitter: false });
+    let latest: any;
+    const stop = source.subscribe((data: any) => { latest = data; });
+    await until(() => latest?.connectionError === 'Failed to fetch');
+    expect(latest.scan.phase).toBe('idle');
+
+    // Worker comes back online and EventSource emits 'open' (reconnect).
+    workerUp = true;
+    Stream.latest.dispatchEvent(new Event('open'));
+    await until(() => latest?.connectionError === null && latest?.scan.phase === 'done');
+    expect(stateGets).toBeGreaterThanOrEqual(1);
+    expect(scanGets).toBeGreaterThanOrEqual(1);
+    expect(latest.hasMcpToken).toBe(true);
+    expect(latest.teambrainSeat).toBe(false);
+
+    // connectRemoteAgents posts cleanly to /api/setup/remote-agents and returns receipts.
+    const receipts = await source.connectRemoteAgents!(['cursor']);
+    expect(receipts).toEqual([{ id: 'cursor', status: 'connected', path: '/tmp/mcp.json' }]);
+    stop();
+  });
+
+  it('offers Skip scan & choose plan on scan failures and transport errors, routing directly to choice', () => {
+    const app = fixture();
+    const skippedFlow = app.skipScanToChoice(app.initialFlowState(false));
+    expect(skippedFlow.scanSkipped).toBe(true);
+    expect(skippedFlow.revealContinued).toBe(true);
+    expect(app.guardStep('choice', skippedFlow)).toBe('choice');
+
+    const failedHtml = app.renderScan(scan({ phase: 'failed', error: 'Local scan error' }), null, false, null, null, false, {
+      onSkipToChoice: () => {},
+    });
+    expect(failedHtml).toContain('Skip scan &amp; choose plan');
+
+    const transportHtml = app.renderScan(scan({ phase: 'reading' }), null, false, null, null, false, {
+      hasConnectionError: true,
+      onReconnect: () => {},
+      onSkipToChoice: () => {},
+    });
+    expect(transportHtml).toContain('Reconnect');
+    expect(transportHtml).toContain('Skip scan &amp; choose plan');
+  });
 
   it('shows the connection failure above the screen once: not again while the stopped scan says it', () => {
     const app = fixture();
@@ -1087,5 +1210,85 @@ describe('setup page device code', () => {
     await settle();
     expect(seenCodes.every(code => code === 'K7QM-4XPT')).toBe(true);
     stop();
+  });
+});
+
+describe('Finish Setup Wave 2B cards', () => {
+  const navyButtons = (html: string) => html.match(/<button[^>]*class="[^"]*\bprimary\b[^"]*"[^>]*>/g) ?? [];
+
+  it('renders pre-checked coding agent auto-connect card for personal Cloud Sync with live receipts and fallback only on failure/jsonc', () => {
+    const app = fixture();
+    const detected = [
+      { id: 'claude-code', name: 'Claude Code' },
+      { id: 'cursor', name: 'Cursor' },
+      { id: 'copilot-vscode', name: 'Copilot in VS Code' },
+    ];
+    const html = app.renderFinishSetup({
+      branch: 'go',
+      hasMcpToken: true,
+      teambrainSeat: false,
+      detectedCodingAgents: detected,
+      onConnectRemoteAgents: () => {},
+      remoteConnectResults: [
+        { id: 'claude-code', status: 'connected', path: '/Users/me/.claude.json' },
+        { id: 'cursor', status: 'updated', path: '/Users/me/.cursor/mcp.json' },
+        {
+          id: 'copilot-vscode',
+          status: 'skipped_jsonc',
+          reason: 'Contains comments',
+          fallbackCommand: 'code --add-mcp https://cmem.ai/api/mcp',
+        },
+      ],
+    });
+    expect(html).toContain('Connect all detected coding agents (3 found)');
+    expect(html).toContain('Claude Code');
+    expect(html).toContain('Cursor');
+    expect(html).toContain('Copilot in VS Code');
+    expect(html).toContain('Connected');
+    expect(html).toContain('Updated');
+    // Fallback command appears ONLY for skipped_jsonc / failed, never for connected/updated.
+    expect(html).toContain('code --add-mcp https://cmem.ai/api/mcp');
+    expect(html).not.toContain('claude mcp add');
+    // Clean single Cloud AI card replacing collapsed accordions.
+    expect(html).toContain('Connect Claude.ai &amp; ChatGPT');
+    expect(html).toContain('https://cmem.ai/connect?from=finish_setup');
+    expect(html).not.toContain('<details');
+    // Never leak tokens and preserve at most 1 navy primary button.
+    expect(html).not.toContain('cm_pro_');
+    expect(navyButtons(html).length).toBeLessThanOrEqual(1);
+    // Because copilot-vscode had skipped_jsonc, Connect now stays visible for retry.
+    expect(html).toContain('Connect now');
+
+    // When all checked detected agents are connected, Connect now disappears (true 0-click).
+    const allConnectedHtml = app.renderFinishSetup({
+      branch: 'go',
+      hasMcpToken: true,
+      teambrainSeat: false,
+      detectedCodingAgents: detected.slice(0, 2),
+      onConnectRemoteAgents: () => {},
+      remoteConnectResults: [
+        { id: 'claude-code', status: 'connected', path: '/Users/me/.claude.json' },
+        { id: 'cursor', status: 'updated', path: '/Users/me/.cursor/mcp.json' },
+      ],
+    });
+    expect(allConnectedHtml).not.toContain('Connect now');
+    expect(allConnectedHtml).toContain('Connected');
+    expect(allConnectedHtml).toContain('Updated');
+  });
+
+  it('hides auto-connect card for TeamBrain seats and links to TeamBrain OAuth connect', () => {
+    const app = fixture();
+    const html = app.renderFinishSetup({
+      branch: 'go',
+      hasMcpToken: false,
+      teambrainSeat: true,
+      detectedCodingAgents: [{ id: 'cursor', name: 'Cursor' }],
+      selectedRemoteAgents: ['cursor'],
+    });
+    expect(html).not.toContain('Connect all detected coding agents');
+    expect(html).toContain('TeamBrain seats connect via OAuth');
+    expect(html).toContain('https://cmem.ai/teambrain/connect');
+    expect(html).toContain('https://cmem.ai/connect?from=finish_setup');
+    expect(navyButtons(html).length).toBeLessThanOrEqual(1);
   });
 });
