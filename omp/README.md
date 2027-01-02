@@ -60,7 +60,7 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
     or any process with `CLAUDE_MEM_INTERNAL=1`, sends nothing: no session start,
     events, context request or session end.
   - Tools listed in `CLAUDE_MEM_SKIP_TOOLS` (comma-separated, any case) are not
-    sent.
+    sent, and neither are shell commands that match `CLAUDE_MEM_SKIP_BASH_PATTERNS`.
   - With `CLAUDE_MEM_OBSERVER_ENABLED=false`, no event and no session end is
     sent. The session start and the context request still are.
   - A prompt that is wholly `<private>` (or empty) is not recorded, and neither

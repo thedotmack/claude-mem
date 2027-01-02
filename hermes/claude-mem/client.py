@@ -32,6 +32,10 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 PLATFORM_SOURCE = "hermes"
 # The names other agents use for these tools. The worker matches CLAUDE_MEM_SKIP_TOOLS against both.
 _COMMON_TOOL_NAMES = {"terminal": "bash", "read_file": "read", "write_file": "write", "patch": "edit"}
+# One part of a shell command, up to a separator outside quotes. It stops at syntax
+# simpleCommandSegments (src/shared/shell-command-skip.ts) calls ambiguous.
+_COMMAND_PART = re.compile(
+    r"""(?:[^%^!`\\$'"<>(){}#;|&\n\r]|'[^%^!'"<>(){};|&\n\r]*'|"[^%^!`\\$"\n\r]*")+""")
 _PREFIXES = ("CLAUDE_MEM_",)
 MAX_TOOL_RESPONSE = 1000
 WRITE_TIMEOUT_S = 5.0
@@ -304,7 +308,8 @@ class Config:
 
     def __init__(self, worker_base: str, server_url: str = "", api_key: str = "",
                  project_id: str = "", excluded_projects: str = "", skip_tools: str = "",
-                 token: str = "", capture_enabled: bool = True) -> None:
+                 token: str = "", capture_enabled: bool = True, skip_commands: str = "",
+                 skip_needs_every_segment: bool = False) -> None:
         self.worker_base = worker_base
         self.worker_token = token
         self.server_url = server_url.rstrip("/")
@@ -313,11 +318,31 @@ class Config:
         self.excluded_projects = excluded_projects
         # The worker drops these at ingest; the hosted path has to drop them here.
         self.skip_tools = {t.strip().lower() for t in skip_tools.split(",") if t.strip()}
+        try:
+            # ASCII: \b and \w mean what they mean in the worker's JavaScript regex.
+            self.skip_commands = re.compile(skip_commands, re.ASCII) if skip_commands else None
+        except re.error:
+            self.skip_commands = None
+        self.skip_needs_every_segment = skip_needs_every_segment
         # Likewise CLAUDE_MEM_OBSERVER_ENABLED: when off, the server gets no event and no session end.
         self.capture_enabled = capture_enabled
 
     def skips_tool(self, tool_name: str) -> bool:
         return tool_name.lower() in self.skip_tools or _COMMON_TOOL_NAMES.get(tool_name) in self.skip_tools
+
+    def skips_command(self, tool_name: str, tool_input: Any) -> bool:
+        """CLAUDE_MEM_SKIP_BASH_PATTERNS, with the result of isShellCommandSkipped (src/shared/shell-command-skip.ts)."""
+        pattern = self.skip_commands
+        command = tool_input.get("command") if tool_name == "terminal" and isinstance(tool_input, dict) else None
+        if not pattern or not isinstance(command, str) or not command or not pattern.search(command):
+            return False
+        if not self.skip_needs_every_segment:
+            return True
+        # Anything left over but separators is ambiguous, so the command is kept.
+        if _COMMAND_PART.sub("", command).strip(";|&\n\r"):
+            return False
+        parts = [part.strip() for part in _COMMAND_PART.findall(command) if part.strip()]
+        return bool(parts) and all(pattern.search(part) for part in parts)
 
     @property
     def server(self) -> bool:
@@ -348,7 +373,9 @@ class Config:
         return cls(worker_base, pick("CLAUDE_MEM_SERVER_URL"), pick("CLAUDE_MEM_SERVER_API_KEY"),
                    pick("CLAUDE_MEM_SERVER_PROJECT_ID"), excluded,
                    setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ), token,
-                   setting(settings, "CLAUDE_MEM_OBSERVER_ENABLED", "true", environ) != "false")
+                   setting(settings, "CLAUDE_MEM_OBSERVER_ENABLED", "true", environ) != "false",
+                   setting(settings, "CLAUDE_MEM_SKIP_BASH_PATTERNS", "", environ),
+                   setting(settings, "CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT", "false", environ) == "true")
 
 
 class Breaker:
@@ -679,7 +706,8 @@ class ClaudeMemClient:
             return
         try:
             if self.config.server:
-                if not self.config.capture_enabled or self.config.skips_tool(tool_name):
+                if (not self.config.capture_enabled or self.config.skips_tool(tool_name)
+                        or self.config.skips_command(tool_name, tool_input)):
                     return
                 payload: Dict[str, Any] = {
                     "tool_name": tool_name, "tool_input": tool_input, "tool_response": tool_response,
