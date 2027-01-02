@@ -280,6 +280,21 @@ describe('mutating shell events', () => {
   });
 });
 
+describe('database writes', () => {
+  it.each([
+    'psql "$DATABASE_URL" -c "DELETE FROM sessions WHERE expired"', `psql -c 'alter table users add column plan text'`,
+    'mysql -u root app -e "UPDATE users SET plan = 1"', 'mariadb -e "TRUNCATE logs"', 'npx prisma db push', 'npx drizzle-kit migrate',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'psql -c "select id, deleted_at from users"', 'psql -l', 'mysql -e "show tables"', 'npx prisma db pull --print', 'npx drizzle-kit check',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
+
 describe('GitHub CLI writes', () => {
   it.each([
     'gh pr -R acme/web merge 3', 'gh -R acme/web pr merge 3', 'gh --repo=acme/web issue close 4', 'gh -Racme/web pr merge 3',
