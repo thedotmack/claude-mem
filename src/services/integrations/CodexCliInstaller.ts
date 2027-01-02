@@ -357,8 +357,9 @@ export function readRegisteredMarketplace(
   for (let index = headerIndex + 1; index < structuralLines.length; index += 1) {
     const line = structuralLines[index];
     if (/^\s*\[/.test(line)) break;
-    const sourceMatch = line.match(/^\s*source\s*=\s*"(.*)"\s*$/);
-    if (sourceMatch) source = sourceMatch[1];
+    // Codex writes a path with backslashes, so every Windows path, in single quotes.
+    const sourceMatch = line.match(/^\s*source\s*=\s*(?:"(.*)"|'([^']*)')\s*$/);
+    if (sourceMatch) source = sourceMatch[1] ?? sourceMatch[2];
     const typeMatch = line.match(/^\s*source_type\s*=\s*"(.*)"\s*$/);
     if (typeMatch) sourceType = typeMatch[1];
   }
