@@ -189,6 +189,37 @@ describe('runOneTimeV12_4_3Cleanup', () => {
     expect(backupsAfterSecond).toEqual(backupsAfterFirst);
   });
 
+  function runCleanupCommand(...flags: string[]) {
+    const child = Bun.spawnSync([process.execPath, path.join(import.meta.dir, '../../src/services/worker-service.ts'), 'cleanup', ...flags], {
+      env: { ...process.env, HOME: tmpDataDir, CLAUDE_CONFIG_DIR: path.join(tmpDataDir, '.claude'), CLAUDE_MEM_DATA_DIR: tmpDataDir, CLAUDE_MEM_TELEMETRY: '0' },
+      stdin: 'ignore',
+    });
+    return { exitCode: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
+  }
+
+  it('the cleanup command prints what it removed, and that a second run had nothing to do', () => {
+    seedDatabase(path.join(tmpDataDir, 'claude-mem.db'), { observerSessions: 3, stuckCount: 12 });
+
+    const first = runCleanupCommand();
+    expect(first.stdout).toContain('cleanup (applied)');
+    expect(first.stdout).toMatch(/Observer sessions: +3\n +Observer cascade rows: +6\n +Stuck pending_messages: +12/);
+    expect(first.exitCode).toBe(0);
+
+    const second = runCleanupCommand();
+    expect(second.stdout).not.toContain('(applied)');
+    expect(second.stdout).toContain('Already applied');
+    expect(second.exitCode).toBe(0);
+  }, 30_000);
+
+  it.each(['', '--dry-run'])('the cleanup command exits 1 when it could not run %s', flag => {
+    writeFileSync(path.join(tmpDataDir, 'claude-mem.db'), 'not a database');
+
+    const result = runCleanupCommand(...(flag ? [flag] : []));
+    expect(result.stderr).toContain('v12.4.3 cleanup failed');
+    expect(result.stdout).not.toContain('(applied)');
+    expect(result.exitCode).toBe(1);
+  }, 30_000);
+
   it.each([
     { bsize: 0, bavail: 977028249 },
     { bsize: 4096, bavail: -1 },

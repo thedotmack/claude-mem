@@ -3022,14 +3022,16 @@ export async function main() {
         process.exit(1);
       }
       const counts = runOneTimeV12_4_3Cleanup(undefined, { dryRun });
-      const tag = dryRun ? '(dry-run, no changes made)' : '(applied)';
+      if (counts === 'failed') {
+        console.error(`\nv12.4.3 cleanup failed${dryRun ? '' : ' and will be tried again when the worker starts'}. See the worker log for details.`);
+        process.exit(1);
+      }
+      const tag = dryRun ? '(dry-run, no changes made)' : counts ? '(applied)' : '(nothing to do)';
       console.log(`\nv12.4.3 cleanup ${tag}`);
       if (counts) {
         console.log(`  Observer sessions:        ${counts.observerSessions}`);
         console.log(`  Observer cascade rows:    ${counts.observerCascadeRows}`);
         console.log(`  Stuck pending_messages:   ${counts.stuckPendingMessages}`);
-      } else if (dryRun) {
-        console.log('  Scan failed — see worker log for details.');
       } else {
         console.log('  Already applied (marker present) or skipped.');
       }

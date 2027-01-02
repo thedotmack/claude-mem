@@ -22,10 +22,11 @@ interface MarkerPayload {
   skipped?: string;
 }
 
+/** The counts of what was removed (or would be), 'failed' when it could not run, undefined when there was nothing to run. */
 export function runOneTimeV12_4_3Cleanup(
   dataDirectory?: string,
   options: { dryRun?: boolean } = {},
-): CleanupCounts | undefined {
+): CleanupCounts | 'failed' | undefined {
   const dryRun = options.dryRun === true;
   const effectiveDataDir = dataDirectory ?? DATA_DIR;
   const markerPath = path.join(effectiveDataDir, MARKER_FILENAME);
@@ -59,17 +60,18 @@ export function runOneTimeV12_4_3Cleanup(
     } catch (err: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
       logger.error('SYSTEM', 'v12.4.3 cleanup --dry-run scan failed', {}, error);
-      return undefined;
+      return 'failed';
     }
   }
 
   logger.warn('SYSTEM', 'Running one-time v12.4.3 pollution cleanup', { dbPath });
 
   try {
-    executeCleanup(dbPath, effectiveDataDir, markerPath);
+    return executeCleanup(dbPath, effectiveDataDir, markerPath);
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error(String(err));
     logger.error('SYSTEM', 'v12.4.3 cleanup failed, marker not written (will retry on next startup)', {}, error);
+    return 'failed';
   }
 }
 
@@ -115,7 +117,7 @@ function scanCleanupCounts(dbPath: string): CleanupCounts {
   return counts;
 }
 
-function executeCleanup(dbPath: string, effectiveDataDir: string, markerPath: string): void {
+function executeCleanup(dbPath: string, effectiveDataDir: string, markerPath: string): CleanupCounts | 'failed' {
   const dbSize = statSync(dbPath).size;
   const required = Math.ceil(dbSize * 1.2) + 100 * 1024 * 1024;
 
@@ -159,7 +161,7 @@ function executeCleanup(dbPath: string, effectiveDataDir: string, markerPath: st
       const free = bavail * bsize;
       if (free < required) {
         logger.error('SYSTEM', 'Insufficient disk for v12.4.3 backup; skipping cleanup (will retry on next startup)', { dbSize, free, required });
-        return;
+        return 'failed';
       }
     }
   }
@@ -192,7 +194,7 @@ function executeCleanup(dbPath: string, effectiveDataDir: string, markerPath: st
     } catch (copyErr: unknown) {
       const copyError = copyErr instanceof Error ? copyErr : new Error(String(copyErr));
       logger.error('SYSTEM', 'v12.4.3 backup failed via both VACUUM INTO and copyFileSync; aborting cleanup', {}, copyError);
-      return;
+      return 'failed';
     }
   }
 
@@ -218,6 +220,7 @@ function executeCleanup(dbPath: string, effectiveDataDir: string, markerPath: st
     ...counts,
   });
   logger.info('SYSTEM', `To restore: cp '${backupPath}' '${dbPath}'`);
+  return counts;
 }
 
 function runObserverSessionsPurge(db: Database, counts: CleanupCounts): void {
