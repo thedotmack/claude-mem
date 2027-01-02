@@ -394,9 +394,9 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+/]{32,400}={0,2}(?![\w+/=]))/g, // Grafana service account / Cloud tokens
   /(?<=\\[nrt]|\b)PMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g,                     // Postman API keys
   /(?<=\\[nrt]|\b)(?:sq[apu]_[0-9a-f]{40}|sqco_[A-Za-z0-9]{59})(?!\w)/g,        // SonarQube / SonarCloud tokens
-  /(?<=\\[nrt]|\b)NRAK-[A-Za-z0-9]{27}(?!\w)/g,                                    // New Relic user API keys
+  /(?<=\\[nrt]|\b)(?:NRAK-[A-Za-z0-9]{27}|[A-Za-z0-9]{6}[A-Fa-f0-9]{30}NRAL|NRI[IQ]-[A-Za-z0-9_-]{25,})(?!\w)/g,                                    // New Relic user, license and Insights keys
   /(?<=\\[nrt]|\b)dt0[a-z]\d{2}\.[A-Z0-9]{24}\.[A-Z0-9]{64}(?!\w)/g, // Dynatrace API tokens
-  /(?<=\\[nrt]|\b)pat\.[A-Za-z0-9_-]{22}\.[0-9a-f]{24}\.[A-Za-z0-9]{20}(?!\w)/g, // Harness personal access tokens
+  /(?<=\\[nrt]|\b)[ps]at\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}(?!\w)/g, // Harness personal and service account tokens
   /(?<=\\[nrt]|\b)EZ[AT]K[A-Za-z0-9]{54}(?!\w)/g, // EasyPost API keys
   /(?<=\\[nrt]|\b)FLWSECK(?:_TEST)?-[0-9a-z]{32}-X(?!\w)/g, // Flutterwave secret keys
   /(?<=\\[nrt]|\b)figd_[A-Za-z0-9_-]{40,}(?!\w)/g, // Figma personal access tokens

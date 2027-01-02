@@ -312,9 +312,9 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
   sonar_token: (t) => t.includes('sqa_') || t.includes('sqp_') || t.includes('squ_') || t.includes('sqco_'),
-  new_relic_key: (t) => t.includes('NRAK-'),
+  new_relic_key: (t) => t.includes('NRAK-') || t.includes('NRAL') || t.includes('NRII-') || t.includes('NRIQ-'),
   dynatrace_token: (t) => t.includes('dt0'),
-  harness_token: (t) => t.includes('pat.'),
+  harness_token: (t) => t.includes('pat.') || t.includes('sat.'),
   easypost_key: (t) => t.includes('EZAK') || t.includes('EZTK'),
   flutterwave_key: (t) => t.includes('FLWSECK'),
   figma_token: (t) => t.includes('figd_'),
@@ -714,13 +714,16 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // lines, `-Dsonar.token=…` scanner flags and `curl -u <token>:` commands print.
   { name: 'sonar_token',     regex: /\b(?:sq[apu]_[0-9a-f]{40}|sqco_[A-Za-z0-9]{59})(?!\w)/g },
   // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
-  // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
-  { name: 'new_relic_key', regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
+  // add --apiKey …` and `curl -H 'Api-Key: …'` commands print, license keys (36
+  // characters + `NRAL`), which every agent reads from NEW_RELIC_LICENSE_KEY or
+  // newrelic.yml, and Insights insert and query keys (`NRII-`, `NRIQ-`), in the
+  // formats TruffleHog and Nosey Parker match.
+  { name: 'new_relic_key', regex: /\b(?:NRAK-[A-Za-z0-9]{27}|[A-Za-z0-9]{6}[A-Fa-f0-9]{30}NRAL|NRI[IQ]-[A-Za-z0-9_-]{25,})(?!\w)/g },
   // Dynatrace API tokens (`dt0c01.` + 24 + `.` + 64, the format Dynatrace documents),
   // which DT_API_TOKEN lines and `Authorization: Api-Token` headers print.
   { name: 'dynatrace_token', regex: /\bdt0[a-z]\d{2}\.[A-Z0-9]{24}\.[A-Z0-9]{64}(?!\w)/g },
-  // Harness personal access tokens, which HARNESS_API_KEY lines and `x-api-key` headers print.
-  { name: 'harness_token', regex: /\bpat\.[A-Za-z0-9_-]{22}\.[0-9a-f]{24}\.[A-Za-z0-9]{20}(?!\w)/g },
+  // Harness personal (`pat.`) and service account (`sat.`) tokens, in Gitleaks' format, which HARNESS_API_KEY lines and `x-api-key` headers print.
+  { name: 'harness_token', regex: /\b[ps]at\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}(?!\w)/g },
   // EasyPost production (`EZAK`) and test (`EZTK`) API keys, which EASYPOST_API_KEY lines print.
   { name: 'easypost_key', regex: /\bEZ[AT]K[A-Za-z0-9]{54}(?!\w)/g },
   // Flutterwave secret keys (`FLWSECK-…-X`, with `_TEST` in test mode), which

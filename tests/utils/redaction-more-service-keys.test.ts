@@ -9,6 +9,10 @@ test('redacts Dynatrace, Harness, EasyPost and Flutterwave keys', () => {
     ['harness_token', 'pa' + 't.' + 'aB1-_cD2eF3gH4iJ5kL6mN' + '.' + '0a1b2c'.repeat(4) + '.' + 'qW9z'.repeat(5), 'HARNESS_API_KEY=', '\n'],
     ['easypost_key', 'EZ' + 'TK' + 'a1B2c3'.repeat(9), '{"EASYPOST_API_KEY":"', '"}'],
     ['flutterwave_key', 'FLW' + 'SECK_TEST-' + 'a1b2'.repeat(8) + '-X', 'FLW_SECRET_KEY=', '\n'],
+    ['new_relic_key', 'a1b2c3d4'.repeat(4) + 'FFFF' + 'NR' + 'AL', 'license_key: ', '\n'],
+    ['new_relic_key', 'eu01xx' + 'a1b2c'.repeat(6) + 'NR' + 'AL', 'NEW_RELIC_LICENSE_KEY=', '\n'],
+    ['new_relic_key', 'NR' + 'II-' + 'aB1-_cD2'.repeat(4), 'X-Insert-Key: ', '\n'],
+    ['harness_token', 'sa' + 't.' + 'aB1-_cD2eF3gH4iJ5kL6mN' + '.' + '0a1b2c'.repeat(4) + '.' + 'qW9z'.repeat(5), 'x-api-key: ', '\n'],
   ];
   for (const [type, secret, before, after] of cases) {
     expect(redact(before + secret + after)).toBe(`${before}<redacted type='${type}'/>${after}`);
