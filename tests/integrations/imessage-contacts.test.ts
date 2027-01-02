@@ -77,6 +77,18 @@ describe('iMessage contacts import', () => {
     expect(saved).toEqual({ 'ana@example.com': 'Ana updated', 'long@example.com': 'x'.repeat(120) });
   });
 
+  it('keeps a contacts.json with a typing mistake instead of replacing it', () => {
+    const typed = '{ "+15551230001": "Jordan", }\n';
+    writeFileSync(path, typed);
+    const result = spawnSync(process.execPath, [COMMAND, '--json'], {
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory },
+      input: JSON.stringify({ 'sam@example.com': 'Sam' }), encoding: 'utf8', timeout: 10_000,
+    });
+    expect(readFileSync(path, 'utf8')).toBe(typed);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(path);
+  });
+
   it('keeps the saved book when stdin is not a contacts object', () => {
     const previous = JSON.stringify({ 'ana@example.com': 'Ana' });
     writeFileSync(path, previous);
