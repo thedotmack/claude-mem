@@ -46,6 +46,25 @@ for (const forHuman of [false, true]) {
     }
   });
 
+  it(`shows a server summary that has its text only in content (human=${forHuman})`, () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    try {
+      mode.loadMode('code');
+      // What processSessionSummaryResponse stores when the model answers with <observation> blocks.
+      const summary = toLocalSummaryShape({ id: 'salvaged', kind: 'summary', content: 'SALVAGED_SUMMARY_TEXT',
+        metadata: { request: null, investigated: null, learned: null, completed: null, next_steps: null, notes: null },
+        createdAtEpoch: Date.now() }, 'owned-project', 'claude');
+      const rendered = renderContextFromRows({ observations: [], summaries: [summary] }, undefined, forHuman,
+        { config, cwd: '/owned-fixture', project: 'owned-project' });
+      expect(rendered.text).toContain('SALVAGED_SUMMARY_TEXT');
+    } finally {
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
+    }
+  });
+
   it(`carries existing server summary metadata into context (human=${forHuman})`, () => {
     const mode = ModeManager.getInstance();
     const oldMode = Reflect.get(mode, 'activeMode');
