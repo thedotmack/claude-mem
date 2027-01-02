@@ -67,6 +67,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `google_api_key` | `AIza…` (35 trailing chars), `AQ.Ab…` (Gemini auth keys) |
 | `pinecone_key` | `pcsk_…` Pinecone API keys (5-6 chars + `_` + 63 chars) |
 | `google_oauth_token` | `ya29.…` Google OAuth access tokens, including the `ya29.c.…` metadata-server form (≥20 trailing chars) |
+| `google_refresh_token` | Raw Google OAuth refresh tokens (`1//` + 35+ characters) |
 | `google_oauth_secret` | `GOCSPX-…` Google OAuth client secrets (28 trailing chars) |
 | `duffel_token` | `duffel_test_…` and `duffel_live_…` Duffel API tokens (43 trailing chars) |
 | `mapbox_token` | `sk.eyJ…` secret and `tk.eyJ…` temporary Mapbox access tokens (a base64url payload, `.`, and a signature). `pk.…` public tokens are meant for browsers and are left alone |

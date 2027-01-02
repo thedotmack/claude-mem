@@ -486,6 +486,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
   // JSON print them; each grants an hour of the account's API access.
   { name: 'google_oauth_token', regex: /\bya29\.(?:c\.)?[0-9A-Za-z_-]{20,}(?!\w)/g },
+  // Google OAuth refresh tokens in their raw form start `1//` (gcloud, the
+  // OAuth playground, googleapis client libraries). They outlive access
+  // tokens, so a refresh token in stored I/O re-mints access tokens until
+  // revoked. The 35-character floor keeps the short `1//refresh` placeholder
+  // in code samples from matching.
+  { name: 'google_refresh_token', regex: /(?<![A-Za-z0-9+/])\b1\/\/[A-Za-z0-9_.-]{35,}(?![\w+-])/g },
   // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
   // `client_secret_*.json` files, `.env` lines and token requests print.
   { name: 'google_oauth_secret', regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
