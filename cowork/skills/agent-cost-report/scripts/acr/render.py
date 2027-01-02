@@ -285,7 +285,8 @@ def donut(d, cats):
     R, SW = 70, 34; C = 2 * math.pi * R; off = 0; arcs = []
     for c, v in cats.items():
         L = v / total * C
-        arcs.append(f'<circle r="{R}" cx="100" cy="100" fill="none" stroke="{COL[c]}" stroke-width="{SW}" stroke-dasharray="{max(L - 2, 0):.2f} {C - max(L - 2, 0):.2f}" stroke-dashoffset="{-off:.2f}" transform="rotate(-90 100 100)"/>')
+        # (-off) % C keeps the offset non-negative: Blood Browser 0.1.14 misprints negative stroke-dashoffset arcs.
+        arcs.append(f'<circle r="{R}" cx="100" cy="100" fill="none" stroke="{COL[c]}" stroke-width="{SW}" stroke-dasharray="{max(L - 2, 0):.2f} {C - max(L - 2, 0):.2f}" stroke-dashoffset="{(-off) % C:.2f}" transform="rotate(-90 100 100)"/>')
         off += L
     word = "measured" if isinstance(d["spend"].get("agent_measured_usd"), (int, float)) else "estimated"
     svg = f'<svg viewBox="0 0 200 200" width="190" height="190">{"".join(arcs)}<text x="100" y="96" text-anchor="middle" class="dnum">{usd2(total / 1e6)}</text><text x="100" y="116" text-anchor="middle" class="dsub">{word}</text></svg>'
@@ -546,8 +547,9 @@ def _default_chrome():
 
 
 def pdf(outdir, chrome="google-chrome"):
-    """google-chrome --headless=new ... --print-to-pdf; if Chrome is missing: 'PDF skipped, HTML is canonical' (SKILL.md:165).
-    An explicit `chrome` is used as given; only the default also looks where Chrome is installed (_default_chrome)."""
+    """google-chrome --headless=new ... --print-to-pdf; if Chrome is missing: try blood-browser on PATH, else
+    'PDF skipped, HTML is canonical' (SKILL.md PDF). An explicit `chrome` is used as given; only the default also
+    looks where Chrome is installed (_default_chrome)."""
     import os, shutil
     from pathlib import Path
     src = os.path.join(outdir, "report.print.html")
@@ -559,6 +561,10 @@ def pdf(outdir, chrome="google-chrome"):
     if not has_view or (has_report and os.stat(rp).st_mtime_ns > os.stat(src).st_mtime_ns):
         render_file(rp, outdir, print_mode=True)
     exe = _default_chrome() if chrome == "google-chrome" else shutil.which(chrome)
+    fallback = False
+    if not exe and chrome == "google-chrome":
+        exe = shutil.which("blood-browser")
+        fallback = exe is not None
     if not exe: return None, "PDF skipped, HTML is canonical (google-chrome not found)"
     out = os.path.join(outdir, "report.pdf")
     profile = os.path.join(os.path.abspath(outdir), ".chrome-profile")   # a private profile; the box has no D-Bus session
@@ -571,7 +577,7 @@ def pdf(outdir, chrome="google-chrome"):
         if _pdf_complete(printed):
             try: os.replace(printed, out)
             except OSError as ex: return None, f"PDF skipped, HTML is canonical (could not write {out}: {ex})"
-            return out, f"pdf: {out}"
+            return out, f"pdf: {out}" + (" (printed with Blood Browser; check it before sharing)" if fallback else "")
     finally: shutil.rmtree(profile, ignore_errors=True)
     if rc is None: return None, "PDF skipped, HTML is canonical (chrome timed out)"
     return None, f"PDF skipped, HTML is canonical (chrome exit {rc}: {err.strip()[-200:]})"

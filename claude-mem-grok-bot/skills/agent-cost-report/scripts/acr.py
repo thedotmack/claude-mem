@@ -195,7 +195,7 @@ def build_parser():
     rd.add_argument("--pdf-ready", action="store_true", help=argparse.SUPPRESS)
     rd.set_defaults(fn=cmd_render)
 
-    pf = sub.add_parser("pdf", help="print DIR/report.print.html to DIR/report.pdf with headless Chrome (skipped if Chrome is missing)")
+    pf = sub.add_parser("pdf", help="print DIR/report.print.html to DIR/report.pdf with headless Chrome (or blood-browser from PATH when Chrome is missing; skipped if neither is found)")
     pf.add_argument("--out", required=True, metavar="DIR", help="directory holding report.print.html (or report.json to render it)")
     pf.add_argument("--chrome", default="google-chrome", help=argparse.SUPPRESS)
     pf.set_defaults(fn=cmd_pdf)

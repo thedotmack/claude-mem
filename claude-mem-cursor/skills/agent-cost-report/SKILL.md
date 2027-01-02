@@ -177,11 +177,15 @@ Each row in `line-items.csv` / `report.json.line_items`:
 `acr.py` writes one directory containing:
 
 1. **`report.html`** — self-contained (inline CSS, no script, no external resources), Timing-style
-2. **`report.pdf`** — from `report.print.html` with headless Chrome (`google-chrome` on PATH, else Chrome's standard install location on macOS and Windows); when Chrome is missing the run says "PDF skipped, HTML is canonical"
+2. **`report.pdf`** — from `report.print.html` with headless Chrome (`google-chrome` on PATH, else Chrome's standard install location on macOS and Windows), falling back to Blood Browser (`blood-browser` on PATH) when Chrome is missing; when neither is found the run says "PDF skipped, HTML is canonical"
 3. **`report.json`** — window, scope, spend, totals, by_day, by_model, by_device, line_items, wins, behavior, timeline
 4. **`line-items.csv`** — one row per work item
 5. **`evidence.json`** — observation IDs cited, short titles, observer tokens, model, session ids
 6. **`labels.review.json`** — the drafted labels for the review pass
+
+### PDF browser and Blood Browser
+
+`acr.py pdf` uses headless Chrome first, then Blood Browser (`blood-browser` on PATH) if Chrome is not found; Chrome wins when both are present and an explicit `--chrome` path is used as given. Tested with Blood Browser 0.1.14 on Linux x64: the charts print correctly, but layout is not identical to Chrome. The label above a one-day bar can be missing, and an empty report gets a blank page; check the PDF before sharing it.
 
 ### Manager-facing HTML sections (required order)
 
@@ -217,7 +221,7 @@ All commands from the skill directory; `OUT` is one run directory (for example `
 3. **Rollup**: `python3 scripts/acr.py rollup --out $OUT` with the same period flags. Writes report.json, line-items.csv, evidence.json, labels.review.json. Options: `--wins-repo OWNER/REPO` (opt into repository-wide merged PRs; repeatable, off by default), `--no-gh` (skip all GitHub lookups), `--classify` (see above), `--rules-dir <house rules>` (rule effectiveness), `--owner-name NAME` (name-keyed detectors, which match the full name and its first word; default `ACR_OWNER_NAME`, then `git config user.name`; name-free patterns when those are unset, and an empty `ACR_OWNER_NAME` forces the name-free patterns).
 4. **Review**: for each line item in `labels.review.json`, `get_observations` on its `evidence_ids` (not whole timelines), confirm or change `category`, `failure_type`, `status`, and the title; write the reviewed file with `reviewed_by` (the actual model id or the human reviewer's name). A review counts as human when the entry sets `"label_source": "human"`, or when `reviewed_by` matches the report owner's name or first name (`--owner-name`, else `ACR_OWNER_NAME`, else `git config user.name`). With no owner name configured, set `"label_source": "human"`; no personal name is assumed. Apply with `python3 scripts/acr.py review --apply <reviewed.json> --out $OUT` (pass the same `--owner-name` when you use one). Items left unreviewed stay marked "draft label".
 5. **Render** — `python3 scripts/acr.py render --in $OUT/report.json --out $OUT --print`.
-6. **PDF** — `python3 scripts/acr.py pdf --out $OUT` (skipped with a message when Chrome is missing).
+6. **PDF** — `python3 scripts/acr.py pdf --out $OUT` (headless Chrome, falling back to `blood-browser` on PATH when Chrome is missing; skipped with a message when neither is found).
 7. **Optional, needs the user's approval, measured OpenRouter spend**: with a regular inference key in the environment, `OPENROUTER_API_KEY=… python3 scripts/acr.py measure-openrouter --out $OUT` before step 3. Without the key the file says `unavailable` and nothing else changes.
 8. **Optional, needs the user's approval, additional device export**: `python3 scripts/acr.py rollup … --device-usage <device-usage-mac.json>` (see Gaps and gates).
 9. Return absolute paths, the skill slug `agent-cost-report`, the headline dollars with their label, the mistakes line, the wins, PDF yes/no, and how the report answers the five product questions.
