@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  decideSuggestion, jevClient, jevClientFromSettings, jevJudge, JOIN_THRESHOLD, judgeConversation, MAX_CANDIDATE_REQUESTS, MAX_DECISION_BODY_BYTES,
+  contextReader, decideSuggestion, jevClient, jevClientFromSettings, jevJudge, JOIN_THRESHOLD, judgeConversation, MAX_CANDIDATE_REQUESTS, MAX_DECISION_BODY_BYTES,
   OPENROUTER_DECISIONS_URL, routeUndecided, rulesJudge, SUGGEST_THRESHOLD,
 } from '../../src/services/work-view/request-judge.mjs';
 import { groupIdFor, groupingInput, openSuggestions, readLedger, runCli } from '../../src/services/work-view/request-groups.mjs';
@@ -39,6 +39,23 @@ function fixtureDatabase() {
   prompt.run(4, 1, 'Set up the blog', NOW - DAY + 1000);
   return db;
 }
+
+it('selects the first eight recorded titles by instant across seconds and milliseconds', () => {
+  const db = fixtureDatabase();
+  try {
+    const insert = db.prepare("INSERT INTO observations (memory_session_id, title, created_at_epoch) VALUES ('m2', ?, ?)");
+    insert.run('First', NOW);
+    insert.run('Same instant', NOW / 1000);
+    for (let n = 1; n <= 6; n++) insert.run(`Step ${n}`, NOW + n * 1000);
+    insert.run('Too late', NOW / 1000 + 7);
+
+    expect(contextReader(db)(key('b')).agent_recorded).toEqual([
+      'First', 'Same instant', 'Step 1', 'Step 2', 'Step 3', 'Step 4', 'Step 5', 'Step 6',
+    ]);
+  } finally {
+    db.close();
+  }
+});
 
 /** The ledger as a refresh left it: one open request anchored on a, nothing else decided. */
 function ledgerWithOpenRequest(dir: string) {
