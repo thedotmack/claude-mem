@@ -13,6 +13,11 @@ const cases: Array<[file: string, source: string, signature: string]> = [
   ['set.go', 'type Set map[string]struct{}\n', 'type Set map[string]struct{}'],
   ['point.go', 'type Point struct {\n\tTags map[string]struct{}\n}\n', 'type Point struct'],
   ['empty.ts', 'type Loader = (options: {}) => Promise<void>;\n', 'type Loader = (options: {}) => Promise<void>;'],
+  ['callback.ts', 'export type OnSave = (event: { id: number }) => void;\n', 'export type OnSave = (event: { id: number }) => void;'],
+  ['generic.ts', 'type IdOf<T extends { id: string }> =\n  T["id"];\n', 'type IdOf<T extends { id: string }> = T["id"];'],
+  ['record.ts', 'type Users = Record<string, { name: string }>;\n', 'type Users = Record<string, { name: string }>;'],
+  ['props.ts', 'type Props = Base<A> & {\n  onSave: (id: string) => void;\n};\n', 'type Props = Base<A> &'],
+  ['callback.go', 'type Handler func(in struct{ ID int }) (out string, err error)\n', 'type Handler func(in struct{ ID int }) (out string, err error)'],
   ['a.hs', 'type Names =\n  Map Int String\n', 'type Names = Map Int String'],
 ];
 

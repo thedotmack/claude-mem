@@ -1004,6 +1004,17 @@ function extractSignatureFromLines(lines: string[], startRow: number, endRow: nu
   return sig.replace(/\s*[{:]\s*$/, "").trim();
 }
 
+// Whether the first brace of a type opens its body. In `(e: { id: number }) => void` it is
+// inside another bracket: cut there, the alias would lose the rest of the function.
+function hasFoldableBody(type: string): boolean {
+  const brace = type.indexOf("{");
+  let depth = 0;
+  for (const [bracket] of type.slice(0, Math.max(brace, 0)).matchAll(/=>|->|<-|[(<[\])>]/g)) {
+    if (bracket.length === 1) depth += "(<[".includes(bracket) ? 1 : -1;
+  }
+  return brace !== -1 && depth <= 0;
+}
+
 // `#` opens a line comment only in these languages. Elsewhere a `#` line is
 // code: a C or C++ preprocessor directive, a Rust attribute, a JavaScript
 // private field or a shebang.
@@ -1708,7 +1719,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         signature = exportPrefix + (prefix ? captureText(lines, prefix) + " " : "") + header;
         // A macro continued on the next line leaves its backslash in the header.
         if (kindCapture.tag === "macro_def") signature = signature.replace(/\s*\\$/, "");
-      } else if (kindCapture.tag === "tdef" && !captureText(lines, kindCapture).replace(/\{\s*\}/g, "").includes("{")) {
+      } else if (kindCapture.tag === "tdef" && !hasFoldableBody(captureText(lines, kindCapture).replace(/\{\s*\}/g, ""))) {
         // An alias without braces has no body to leave out, and the type it
         // names can start on the next line. Empty braces are part of a type:
         // `map[string]struct{}`, `func(args map[string]interface{}) error`.
