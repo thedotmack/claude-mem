@@ -296,3 +296,21 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('infrastructure-as-code runs', () => {
+  it.each([
+    'ansible-playbook site.yml', 'ansible-playbook -i prod site.yml', 'sudo ansible-playbook site.yml',
+    'puppet apply site.pp', 'sudo puppet apply /etc/puppet/manifests/site.pp',
+    'puppet agent -t', 'salt-call state.apply',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'ansible-playbook --check site.yml', 'ansible-playbook --syntax-check site.yml',
+    'ansible-playbook --list-tasks site.yml', 'ansible-playbook --list-hosts site.yml',
+    'puppet apply --noop site.pp', 'puppet parser validate site.pp',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
