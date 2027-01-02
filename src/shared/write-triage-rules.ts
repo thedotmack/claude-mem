@@ -241,6 +241,12 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'conda':
+    case 'mamba':
+    case 'micromamba':
+      // The shared write subcommands, plus create/clean which only conda
+      // uses (and which the shared list's npm/yarn users do not spell).
+      return args.some(arg => PACKAGE_WRITES.has(arg) || /^(?:create|clean)$/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':

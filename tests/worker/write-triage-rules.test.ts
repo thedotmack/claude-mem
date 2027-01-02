@@ -296,3 +296,19 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('conda writes', () => {
+  it.each([
+    'conda install numpy', 'conda install -n env pandas', 'conda create -n myenv python=3.12',
+    'conda remove -n myenv --all', 'conda env remove -n myenv', 'conda clean --all',
+    'conda update numpy', 'mamba install numpy', 'micromamba create -n myenv',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'conda list', 'conda env list', 'conda info', 'conda search numpy', 'conda --version',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
