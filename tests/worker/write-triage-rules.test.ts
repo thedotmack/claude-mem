@@ -296,3 +296,21 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('supervisorctl writes', () => {
+  it.each([
+    'supervisorctl restart web', 'supervisorctl stop all', 'supervisorctl start celery',
+    'supervisorctl reread', 'supervisorctl update', 'supervisorctl reload',
+    'supervisorctl add program', 'supervisorctl remove program', 'supervisorctl shutdown',
+    'supervisorctl signal TERM web',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'supervisorctl status', 'supervisorctl status web', 'supervisorctl tail web',
+    'supervisorctl pid web', 'supervisorctl version', 'supervisorctl avail',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
