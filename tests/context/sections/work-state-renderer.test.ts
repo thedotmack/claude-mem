@@ -71,6 +71,20 @@ describe('renderWorkStateList', () => {
     ]);
   });
 
+  it('keeps every line of a multi-line value inside its own list item', () => {
+    const folded = foldWorkStateList([
+      entry('deploy', { plan: '1. build\n- publish', status: 'active' }, MINUTE_MS),
+      entry('deploy', { task: 'notes', status: 'todo', detail: 'first\r\n- [done] not a task' }, MINUTE_MS),
+    ]);
+
+    expect(renderWorkStateList('deploy', folded, NOW_EPOCH).join('\n')).toBe([
+      '- deploy: plan=1. build',
+      '  - publish, status=active, updated 1 minute ago',
+      '  - [todo] notes (detail=first',
+      '    - [done] not a task), updated 1 minute ago',
+    ].join('\n'));
+  });
+
   it('hides done and dropped tasks, and a list whose own status is done', () => {
     const finished = foldWorkStateList([
       entry('migration', { migration: 'sqlite-v8', status: 'done' }, MINUTE_MS),
