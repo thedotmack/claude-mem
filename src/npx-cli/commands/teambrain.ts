@@ -18,6 +18,7 @@
  */
 
 import { recoverTeamDefault } from '../../shared/teambrain-default.js';
+import { afterTeamBrainSetup, runTeamBrainCodex } from './teambrain-codex.js';
 import * as p from '@clack/prompts';
 import { existsSync } from 'fs';
 import { parseArgs, styleText } from 'node:util';
@@ -113,6 +114,7 @@ const USAGE = [
   '                      (without a terminal: --defaults, --share <a,b> or --share-all, --no-share, --apps <a,b>, --switch-account)',
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
+  '  codex <workspace-id>  Refresh an existing Codex connection. Add --all-projects to register a status check across projects.',
   '  share               Choose again which projects you share (--defaults, --share <a,b>, --share-all, --team <id>)',
   '  backfill --days <1-90>',
   '                      Copy recent shared observations into the team feed (--team <id>)',
@@ -893,6 +895,7 @@ async function runJoin(argv: string[]): Promise<number> {
     }
   }
 
+  await afterTeamBrainSetup(connection.teambrainUrl, team.id);
   log.info('Give Guardrails: ask your agent to use team_guardrails to choose projects or Git repositories for automatic filing and backfills across devices. Direct folder sharing is separate.');
   log.info('Your next session starts with the team brief, and agents can use the team_search tool. Check anytime: npx claude-mem teambrain status');
   return 0;
@@ -1195,6 +1198,8 @@ export async function runTeamBrainCommand(argv: string[] = []): Promise<number> 
     return 0;
   }
   switch (subCommand) {
+    case 'codex':
+      return runTeamBrainCodex(argv.slice(1));
     case 'join':
       return runJoin(argv.slice(1));
     case 'start':
