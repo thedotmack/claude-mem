@@ -100,14 +100,14 @@ export function memorySourceForCwd(cwd: string): string {
  * the user ran it in as --cwd, as it does for adopt; process.cwd() is only the
  * fallback for a direct invocation. A relative --source is relative to it too.
  */
-function resolveSource(args: string[]): { source: string; all: boolean } {
+function resolveSource(args: string[]): { source: string; all: boolean; cwd?: string } {
   const explicit = getArgValue(args, '--source');
   const cwd = getArgValue(args, '--cwd');
   const all = hasFlag(args, '--all');
   if (all) return { source: claudeProjectsDir(), all: true };
   const callerCwd = resolve(cwd ?? process.cwd());
   if (explicit) return { source: resolve(callerCwd, expandHome(explicit)), all: false };
-  return { source: memorySourceForCwd(callerCwd), all: false };
+  return { source: memorySourceForCwd(callerCwd), all: false, cwd: mainCheckoutForCwd(callerCwd) ?? callerCwd };
 }
 
 export async function runMemoryCommand(subcommand: string | undefined, args: string[]): Promise<number> {
@@ -120,13 +120,13 @@ export async function runMemoryCommand(subcommand: string | undefined, args: str
         console.error(error instanceof Error ? error.message : String(error));
         return 1;
       }
-      const { source, all } = resolved;
+      const { source, all, cwd } = resolved;
       const requireCwd = hasFlag(args, '--require-cwd');
 
       // Dry-run is pure parse + count — no worker, no spend — so run it here.
       if (hasFlag(args, '--dry-run')) {
         try {
-          console.log(formatMemoryDryRunReport(await dryRunMemorySource(source, { all, requireCwd })));
+          console.log(formatMemoryDryRunReport(await dryRunMemorySource(source, { all, requireCwd, cwd })));
           return 0;
         } catch (error) {
           console.error(error instanceof Error ? error.message : String(error));
@@ -144,7 +144,7 @@ export async function runMemoryCommand(subcommand: string | undefined, args: str
       const response = await workerHttpRequest('/api/memory/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source, all, requireCwd }),
+        body: JSON.stringify({ source, all, requireCwd, cwd }),
         timeoutMs: 0, // bulk import can be long; do not time out
       });
       if (!response.ok) {

@@ -2,17 +2,20 @@
 // caller-supplied source anywhere else is refused with 400 before any file is
 // read, and a missing source is a 400, not a 500.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { MemoryIngestRoutes } from '../../../../src/services/worker/http/routes/MemoryIngestRoutes.js';
+import { claudeProjectsDir } from '../../../../src/services/memory/ingest.js';
+import { cwdToDashed } from '../../../../src/services/context/ObservationCompiler.js';
 import { logger } from '../../../../src/utils/logger.js';
 
 let server: Server | undefined;
 let port = 0;
 let outside: string;
+let storedProjects: string[] = [];
 let loggerSpies: Array<ReturnType<typeof spyOn>> = [];
 
 beforeEach(async () => {
@@ -21,11 +24,16 @@ beforeEach(async () => {
     spyOn(logger, 'warn').mockImplementation(() => {}),
     spyOn(logger, 'error').mockImplementation(() => {}),
   ];
+  storedProjects = [];
   outside = mkdtempSync(join(tmpdir(), 'memory-ingest-outside-'));
   writeFileSync(join(outside, 'notes.md'), '# private\n\nnot a Claude Code memory');
 
   const dbManager = {
-    getSessionStore: () => ({}),
+    getSessionStore: () => ({
+      getOrCreateManualSession: (project: string) => { storedProjects.push(project); return `manual-${project}`; },
+      db: { prepare: () => ({ all: () => [] }) },
+      storeObservation: () => ({ id: 1, mergedIntoExisting: false }),
+    }),
     getCloudSync: () => null,
   };
   const app = express();
@@ -79,4 +87,17 @@ describe('POST /api/memory/ingest source restriction', () => {
     expect(response.status).toBe(400);
   });
 
+  it('stores notes under the checkout the CLI names when no transcript is left', async () => {
+    const checkout = join(outside, 'my-app');
+    const projectDir = join(claudeProjectsDir(), cwdToDashed(checkout));
+    mkdirSync(join(projectDir, 'memory'), { recursive: true });
+    writeFileSync(join(projectDir, 'memory', 'decisions.md'), 'Tests run under bun.');
+    try {
+      const response = await postIngest({ source: join(projectDir, 'memory'), cwd: checkout });
+      expect(await response.json()).toMatchObject({ stored: 1, cwdUnresolvedDirs: 0 });
+      expect(storedProjects).toEqual(['my-app']);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
 });

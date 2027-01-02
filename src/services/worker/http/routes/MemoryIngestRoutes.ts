@@ -95,7 +95,7 @@ export class MemoryIngestRoutes extends BaseRouteHandler {
       res.status(403).json({ error: 'Memory ingests from a different localhost origin are not allowed' });
       return;
     }
-    const body = (req.body ?? {}) as { source?: unknown; all?: unknown; requireCwd?: unknown };
+    const body = (req.body ?? {}) as { source?: unknown; all?: unknown; requireCwd?: unknown; cwd?: unknown };
     const source = typeof body.source === 'string' ? body.source.trim() : '';
     const all = body.all === true;
     if (!source && !all) {
@@ -103,12 +103,13 @@ export class MemoryIngestRoutes extends BaseRouteHandler {
       return;
     }
     const requireCwd = body.requireCwd === true;
+    const cwd = typeof body.cwd === 'string' && body.cwd ? body.cwd : undefined;
     const effectiveSource = source || claudeProjectsDir();
 
     logger.info('INGEST', 'Memory ingest starting', { source: effectiveSource, all, requireCwd });
     let report: MemoryIngestReport;
     try {
-      report = await ingestMemorySource(effectiveSource, { all, requireCwd }, this.buildDeps());
+      report = await ingestMemorySource(effectiveSource, { all, requireCwd, cwd }, this.buildDeps());
     } catch (error: unknown) {
       if (error instanceof MemorySourceError) {
         this.badRequest(res, error.message);
