@@ -296,3 +296,19 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('podman writes', () => {
+  it.each([
+    'podman build -t app .', 'podman run -d nginx', 'podman rm web', 'podman stop web',
+    'podman start web', 'podman push registry/app:v1', 'podman pull alpine',
+    'podman-compose up -d', 'sudo podman build .',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'podman ps', 'podman images', 'podman logs web', 'podman inspect web', 'podman version',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
