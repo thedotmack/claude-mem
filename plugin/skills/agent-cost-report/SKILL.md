@@ -113,6 +113,7 @@ agent_cost_i (per reply, micro-dollars) =
 agent_estimated_usd        = Σ agent_cost_i over every reply in the window (matched or not)   # ESTIMATED, the headline
 extrapolated_unmeasured    = observer tokens of sessions with no transcript here × (measured $ per observer token)
                            # EXTRAPOLATED (low confidence); "all sessions measured" when nothing remains
+                           # a session whose models have no price stays out of the ratio, never counted as $0
 observer_note_taker_est    = note-taker (observer) tokens, deduped per reply, × its input list price
                            # priced separately, never agent cost, never in the headline
 mistakes_estimated_usd     = Σ agent_cost_i over the same-session union of wasted turns, each turn once   # low figure

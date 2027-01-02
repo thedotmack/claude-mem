@@ -16,6 +16,7 @@ from acr.period import PT
 
 PRICES = json.load(open(os.path.join(_paths.FIXTURES, "prices_sample.json")))
 PRICES["models"]["test/no-output"] = dict(input=1.0, output=None, cache_read=0.1, cache_write=1.25, cache_write_1h=None)
+PRICES["models"]["test/free"] = dict(input=0.0, output=0.0, cache_read=0.0, cache_write=0.0, cache_write_1h=0.0)
 PRICES["models"]["test/negative"] = dict(input=-1.0, output=-1.0, cache_read=-1.0, cache_write=-1.0, cache_write_1h=None)
 PRICES["models"]["google/gemini-2.5-flash-lite"] = dict(input=0.1, output=0.4, cache_read=None, cache_write=None, cache_write_1h=None)
 NOW = dt.datetime(2026, 9, 25, 12, 0, tzinfo=PT)
@@ -313,6 +314,19 @@ class Rollup(Fixture):
         r, _, _ = self.build()
         li = {x["session_ids"][0]: x for x in r["line_items"]}
         self.assertEqual((li["m1"]["cost_status"], li["m2"]["cost_status"]), ("estimated", "extrapolated"))
+
+    def test_extrapolation_ratio_leaves_out_sessions_without_a_known_cost(self):
+        def remote(rows):                                                             # m2 has no transcript and 20,000 observer tokens
+            r, _, _ = self.build(rows=rows)
+            li = next(x for x in r["line_items"] if x["session_ids"] == ["m2"])
+            return li["cost_status"], li["cost_extrapolated"], r["spend"]["total_estimate_usd"]
+        cs1 = row("cs1", ms(0, 9.3), **CS4); unpriced = dict(model="test/no-output", **CS4)
+        self.assertEqual(remote([cs1, row("cs4", ms(1, 12.4), **CS4)]), ("extrapolated", 4.62, 7.62))                # $3.00 over 12,000 + 1,000 tokens
+        self.assertEqual(remote([cs1, row("cs4", ms(1, 12.4), **unpriced)]), ("extrapolated", 2.5, 4.0))             # $1.50 over m1's 12,000 tokens
+        part = [cs1, row("cs4", ms(1, 12.3), **CS4), row("cs4", ms(1, 12.4), **unpriced)]
+        self.assertEqual(remote(part), ("extrapolated", 4.62, 7.62))                                                # one unpriced call in a priced session
+        self.assertEqual(remote([cs1, row("cs4", ms(1, 12.4), model="test/free", **CS4)]), ("extrapolated", 2.31, 3.81))   # a free model's $0.00 is known
+        self.assertEqual(remote([row("cs4", ms(1, 12.4), **unpriced)]), ("unmeasured", None, 0.0))                   # nothing priced: no ratio, not $0.00
 
     def test_average_cost_leaves_out_finished_items_without_a_known_cost(self):
         def finish_m4(rows):

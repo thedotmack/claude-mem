@@ -116,8 +116,10 @@ def extrapolation(items):
     with a transcript, applied to the observer tokens of sessions with none. Only those sessions are touched.
     items: line-item dicts with has_transcript, observer_tokens, cost_x1e6 (measured micro-dollars)."""
     # transcripts with no claude-mem session (orphan=True) have no observer tokens and stay out of the ratio (weekly_report.py:239-246 basis)
-    m_obs = sum(i["observer_tokens"] for i in items if i["has_transcript"] and not i.get("orphan"))
-    m_usd = sum(i["cost_x1e6"] for i in items if i["has_transcript"] and not i.get("orphan")) / 1e6
+    # a session with no dollars only because its models have no price stays out too: its cost is unknown, not $0 (see rollup.cost_known)
+    measured = [i for i in items if i["has_transcript"] and not i.get("orphan") and (i["cost_x1e6"] or not i.get("unpriced_calls"))]
+    m_obs = sum(i["observer_tokens"] for i in measured)
+    m_usd = sum(i["cost_x1e6"] for i in measured) / 1e6
     u_obs = sum(i["observer_tokens"] for i in items if not i["has_transcript"])
     ratio = m_usd / m_obs * 1e6 if m_obs else None
     total = 0
