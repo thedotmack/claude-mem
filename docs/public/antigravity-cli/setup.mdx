@@ -197,8 +197,8 @@ and restart Antigravity.
 # Check status
 npx claude-mem status
 
-# View logs
-npx claude-mem logs
+# View today's log (named by UTC date)
+tail -n 50 ~/.claude-mem/logs/claude-mem-$(date -u +%F).log
 
 # Restart worker
 npx claude-mem restart
