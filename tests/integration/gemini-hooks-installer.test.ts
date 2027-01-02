@@ -27,6 +27,16 @@ describe('Gemini capture setup', () => {
     expect(read(p)).toEqual(original);
     expect(manageGeminiHooks('status', p)).toBe(1);
   });
+  it('keeps the enabled, disabled and notifications switches Gemini CLI wrote into hooks', () => {
+    const p = file();
+    const original = { hooks: { enabled: true, disabled: ['echo audit'], notifications: false, AfterTool: [{ hooks: [{ type: 'command', command: 'echo audit' }] }] } };
+    writeFileSync(p, JSON.stringify(original));
+    expect(manageGeminiHooks('install', p)).toBe(0);
+    expect(read(p).hooks).toMatchObject({ enabled: true, disabled: ['echo audit'], notifications: false });
+    expect(manageGeminiHooks('status', p)).toBe(0);
+    expect(manageGeminiHooks('uninstall', p)).toBe(0);
+    expect(read(p)).toEqual(original);
+  });
   it('handles fresh and absent settings without touching a daily installation', () => {
     const p = file();
     expect(manageGeminiHooks('uninstall', p)).toBe(0);
