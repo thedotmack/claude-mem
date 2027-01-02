@@ -173,6 +173,36 @@ describe('npx claude-mem doctor probes the worker port from settings.json', () =
     expect(requested).toContain(`http://127.0.0.1:${ENV_PORT}/api/health`);
   }, 30_000);
 
+  it('does not ask for a worker that the server runtime never uses', async () => {
+    globalThis.fetch = (async () => { throw new TypeError('connection refused'); }) as unknown as typeof fetch;
+    const server = {
+      CLAUDE_MEM_RUNTIME: 'server', CLAUDE_MEM_SERVER_URL: 'http://127.0.0.1:1',
+      CLAUDE_MEM_SERVER_API_KEY: 'fake-key', CLAUDE_MEM_SERVER_PROJECT_ID: 'fake-project',
+      CLAUDE_MEM_LOCAL_MIRROR_ENABLED: 'false',
+    };
+    const before = Object.keys(server).map(key => [key, process.env[key]] as const);
+    try {
+      Object.assign(process.env, server);
+      await runDoctor();
+      expect(doctorOutput).toContain('not running, and not needed');
+      expect(doctorOutput).not.toContain('claude-mem start`');
+      expect(doctorOutput).not.toContain('Observer provider');
+
+      // The local mirror does feed it, and incomplete server settings fall back to it.
+      for (const change of [{ CLAUDE_MEM_LOCAL_MIRROR_ENABLED: 'true' }, { CLAUDE_MEM_SERVER_API_KEY: '' }]) {
+        Object.assign(process.env, server, change);
+        await runDoctor();
+        expect(doctorOutput).not.toContain('not needed');
+        expect(doctorOutput).toContain('Observer provider');
+      }
+    } finally {
+      for (const [key, value] of before) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }, 30_000);
+
   it('does not create settings.json during a diagnostic', async () => {
     rmSync(sandboxSettingsPath(), { force: true });
 
