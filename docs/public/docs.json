@@ -127,6 +127,7 @@
           "platform-integration",
           "contextforge",
           "gomodel-integration",
+          "toolmesh-integration",
           "nemoclaw-integration",
           "openclaw-integration",
           "cc-switch-integration",

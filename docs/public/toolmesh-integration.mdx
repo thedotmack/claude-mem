@@ -1,0 +1,97 @@
+---
+title: "ToolMesh MCP Gateway with Claude-Mem"
+sidebarTitle: "ToolMesh"
+description: Recall local Claude-Mem observations through a self-hosted ToolMesh gateway, limited to three read tools.
+icon: network-wired
+---
+
+[ToolMesh](https://github.com/DunkelCloud/ToolMesh) is a self-hosted, open-source MCP gateway (Apache 2.0). It puts MCP servers and REST APIs behind one authenticated `/mcp` endpoint. The REST APIs are described in YAML files, in a format called DADL (Dunkel API Description Language). Behind ToolMesh, an agent reaches its Claude-Mem memory and your other tools with a single MCP entry, and ToolMesh writes one audit line per tool call.
+
+This connection provides recall only: `search`, `timeline` and `get_observations`. It does not capture conversations, inject context or save memories.
+
+ToolMesh runs on the same machine as Claude-Mem here. Claude-Mem's HTTP MCP transport listens on loopback only and answers only requests addressed to a loopback name, so a gateway on another host cannot reach it.
+
+## 1. Start the local HTTP MCP transport
+
+Set a [local API token](/configuration#local-api-token) in `~/.claude-mem/settings.json` and restart the worker. The token is optional for Claude-Mem, but without it every local process can read your memory through this port.
+
+Then start the transport from a directory that is not a Git checkout, such as your home directory:
+
+```bash
+cd ~
+bun ~/.claude/plugins/marketplaces/thedotmack/plugin/scripts/mcp-server.cjs --http --host 127.0.0.1 --port 37790
+```
+
+`curl http://127.0.0.1:37790/health` answers `{"status":"ok"}`.
+
+## 2. Configure ToolMesh
+
+Create a directory for the two files below. `backends.yaml` names the Claude-Mem endpoint and the tools ToolMesh may use:
+
+```yaml
+backends:
+  - name: claude-mem
+    transport: http
+    url: "http://127.0.0.1:37790/mcp"
+    api_key_env: "CLAUDE_MEM_TOKEN"
+    include_tools: [search, timeline, get_observations]
+    expose_tools: [search, timeline, get_observations]
+    hint: "Recall in three steps: search, then timeline, then get_observations. Pass the project name on every call."
+```
+
+`include_tools` is the allowlist. Claude-Mem's other tools, `save_memory` and `work_state_write` among them, cannot be called through the gateway. `expose_tools` lists the three tools directly to MCP clients, next to ToolMesh's own tools. More on this setup: [existing MCP servers behind ToolMesh](https://www.toolmesh.io/en/existing-mcp-servers/).
+
+`toolmesh.env` holds the settings and both secrets:
+
+```bash
+REDIS_URL=none
+TOOLMESH_ISSUER=http://localhost:8080/
+TOOLMESH_METRICS_ENABLED=false
+# The key your MCP clients send to ToolMesh, for example from: openssl rand -hex 32
+TOOLMESH_API_KEY=your-gateway-key
+# The value of CLAUDE_MEM_LOCAL_API_TOKEN. ToolMesh reads api_key_env with the prefix CREDENTIAL_.
+CREDENTIAL_CLAUDE_MEM_TOKEN=your-minted-token
+```
+
+Run `chmod 600 toolmesh.env`. If you did not set a local API token, leave out `CREDENTIAL_CLAUDE_MEM_TOKEN` and the `api_key_env` line.
+
+## 3. Start ToolMesh
+
+```bash
+docker run -d --name toolmesh --network host \
+  --env-file toolmesh.env \
+  -v "$PWD/backends.yaml:/app/config/backends.yaml:ro" \
+  -v toolmesh-data:/app/data \
+  ghcr.io/dunkelcloud/toolmesh:latest
+```
+
+`docker logs toolmesh` then shows `connected to backend` and `"hidden":23,"exposed":3`. The first number changes with the Claude-Mem version.
+
+<Note>
+  Host networking is required, because the container has to reach the host's loopback address. Docker Desktop has it switched off by default: turn on **Enable host networking** in its settings. `host.docker.internal` does not work here, Claude-Mem answers it with `403`.
+</Note>
+
+With host networking, ToolMesh listens on port 8080 on all interfaces, over plain HTTP. Block the port in your firewall if other machines can reach yours. ToolMesh sends anonymous usage statistics; add `DO_NOT_SEND_ANONYMOUS_STATISTICS=yes` to `toolmesh.env` to turn them off.
+
+## 4. Connect a client and recall a memory
+
+For Claude Code:
+
+```bash
+claude mcp add --transport http toolmesh http://localhost:8080/mcp \
+  --header "Authorization: Bearer your-gateway-key"
+```
+
+Ask the agent to search a project you know, by its exact name, and to fetch one of the results. Check the returned observation text, not just whether the call succeeded.
+
+The `project` argument narrows results. It is not an authorization boundary: everyone with a key for this gateway can name any project in your memory. Give the key only to your own agents.
+
+## Disconnect and troubleshoot
+
+- **Disconnect:** run `docker rm -f toolmesh` and stop the HTTP transport. Saved observations stay in `~/.claude-mem/`.
+- **`credential not found` in the log:** the variable in `toolmesh.env` needs the prefix `CREDENTIAL_`, the name in `backends.yaml` does not.
+- **`401` from Claude-Mem:** the token differs from the one in `settings.json`, or the HTTP transport has not been restarted since you set it.
+- **Connection refused:** the HTTP transport is not running, or host networking is off.
+- **Empty recall:** check the exact project name.
+
+Checked with ToolMesh 0.8.0 and Claude-Mem 18.4.0 in Linux containers that share one network namespace. macOS and Windows were not tested.
