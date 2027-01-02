@@ -129,6 +129,14 @@ const sentOut = String(ing2b?.body.payload.tool_response || '');
 check('sk-ant key redacted from tool_input', !sentIn.includes('sk-ant-api03') && sentIn.includes('[cmem-redacted]'), sentIn);
 check('github token redacted from tool_response', !sentOut.includes('ghp_AbCdEf'), sentOut);
 check('key=value secrets redacted', !sentOut.includes('abc123secretvalue') && !sentOut.includes('hunter2secret'), sentOut);
+received = [];
+const cutToken = 'ghp_' + 'FAKE'.repeat(9);
+await run('observation', {
+  session_id: 's1', cwd: '/home/claude', tool_name: 'Bash', tool_use_id: 'tu_2b_cut', tool_input: {},
+  tool_response: `${'.'.repeat(15979)} ${cutToken} and more output`
+});
+const sentCut = String(received.find(r => r.url.startsWith('/api/hooks/ingest'))?.body.payload.tool_response || '');
+check('a token that crosses the size limit is redacted, not cut', sentCut.includes('truncated') && !sentCut.includes('ghp_'), sentCut.slice(-120));
 check('non-secret signal kept', sentIn.includes('https://api.example.com') && sentOut.includes('API_KEY='), sentIn + ' | ' + sentOut);
 received = [];
 await run('observation', {
