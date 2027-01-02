@@ -134,6 +134,14 @@ function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T 
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
 
+// A password given to a command: `--password …` and `--db-password …` with a space
+// (with `=` generic_password takes it), `sshpass -p …`, and `-p…` written onto the
+// option, as mysql wants it. Help text (`--password PASSWORD`) and `$VARIABLES` are kept.
+const COMMAND_LINE_PASSWORD_REGEX = new RegExp([
+  String.raw`(?<=(?<![\w-])--(?:[a-z0-9]+-){0,4}(?:password|passwd)[ \t]{1,8}${OPTIONAL_QUOTE})(?![-$%{]|[A-Z_]+(?![\w-]))${GENERIC_VALUE}`,
+  String.raw`(?<=\b(?:sshpass[ \t]{1,8}-p[ \t]{0,8}|(?:mysql|mariadb)(?:dump|admin|import|check|show|-dump|-admin)?(?=[ \t])[^|;&\n\r]{0,400}?[ \t]-p)${OPTIONAL_QUOTE})(?![$%{<])[^\s"'\\;|&<>]{2,128}`,
+].join('|'), 'g');
+
 // A Cookie/Set-Cookie header value runs to a line end, a quote, a backtick, a
 // backslash (an escaped `\n` or `\"` in JSON text) or a `<` (a marker).
 const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
@@ -341,7 +349,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   chat_webhook: (t) => /hooks\.zapier\.com|feishu\.cn|larksuite\.com|chat\.googleapis\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com/i.test(t),
   discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
   claude_mem_key: (t) => t.includes('cmem_') || t.includes('cm_pro_'),
-  generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
+  generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t) || /sshpass|mysql|mariadb/.test(t),
   generic_token: (t) => PREFILTER_GENERIC_TOKEN.test(t),
   bearer_token: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BEARER.test(t),
   basic_auth: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BASIC.test(t),
@@ -827,6 +835,7 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'generic_token',    regex: GENERIC_TOKEN_REGEX },
   { name: 'generic_token',    regex: GENERIC_CAMEL_TOKEN_REGEX },
   { name: 'bearer_token',     regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Bearer${BOUNDED_SPACE})`) },
+  { name: 'generic_password', regex: COMMAND_LINE_PASSWORD_REGEX },
   // `Authorization: Basic …` carries base64(user:password), a password anyone
   // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
   { name: 'basic_auth',       regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) },
