@@ -709,9 +709,10 @@ Reported and diagnosed by [@Youriptv26](https://github.com/Youriptv26) in [issue
    sqlite3 ~/.claude-mem/claude-mem.db "VACUUM;"
    ```
 
-4. Nuclear option - recreate database:
+4. Nuclear option - recreate database. This deletes every saved memory on this computer; [restore a snapshot](/usage/backups) instead if you have one. Stop the worker first, or it keeps writing to the deleted file:
    ```bash
-   rm ~/.claude-mem/claude-mem.db
+   npm run worker:stop
+   rm -f ~/.claude-mem/claude-mem.db ~/.claude-mem/claude-mem.db-wal ~/.claude-mem/claude-mem.db-shm
    npm run worker:start  # Will recreate schema
    ```
 
