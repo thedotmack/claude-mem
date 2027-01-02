@@ -334,21 +334,24 @@ All endpoints are mounted under `/v1`; legacy worker routes remain under `/api`.
 ```
 GET    /healthz
 GET    /v1/info
-GET    /v1/projects
-POST   /v1/projects
-GET    /v1/projects/:id
 POST   /v1/sessions/start
 POST   /v1/sessions/:id/end
 GET    /v1/sessions/:id
 POST   /v1/events                 # ?generate= ?wait=
 POST   /v1/events/batch
 GET    /v1/events/:id
+GET    /v1/events/:id/observations   # what an event produced
+GET    /v1/jobs                   # the team's generation jobs
+GET    /v1/jobs/:id
+POST   /v1/jobs/:id/retry
+POST   /v1/jobs/:id/cancel
+GET    /v1/projects/:projectId/jobs
+GET    /v1/teams/:teamId/jobs
 POST   /v1/memories
-GET    /v1/memories/:id
-PATCH  /v1/memories/:id
 DELETE /v1/memories/:id           # forget one observation
 POST   /v1/search
 POST   /v1/context
+POST   /v1/context/semantic       # memories for one prompt
 POST   /v1/timeline
 POST   /v1/observations/batch
 ALL    /v1/mcp                    # remote authenticated MCP recall
@@ -356,7 +359,6 @@ POST   /v1/keys                   # mint a read-only key (read and write scopes)
 GET    /v1/connect                # connect command with key placeholder
 GET    /v1/usage                  # current-month usage totals
 DELETE /v1/projects/:projectId/memory   # purge a whole project
-GET    /v1/audit?projectId=<id>
 ```
 
 ## Keyword search
