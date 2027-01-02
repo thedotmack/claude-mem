@@ -99,7 +99,8 @@ export function getOpenCodeConfigDirectory(): string {
   if (process.env.OPENCODE_CONFIG_DIR) {
     return process.env.OPENCODE_CONFIG_DIR;
   }
-  return path.join(homedir(), '.config', 'opencode');
+  // OpenCode resolves this with xdg-basedir, on every platform.
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), 'opencode');
 }
 
 export function getOpenCodePluginsDirectory(): string {
