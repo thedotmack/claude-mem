@@ -245,6 +245,21 @@ describe('WireCaptureAssembler', () => {
     ]);
   });
 
+  it('a failed call keeps its failure, so a refused edit is not listed as a changed file', () => {
+    const edited = (isError: boolean) => {
+      const sink = recordingSink();
+      feed(new WireCaptureAssembler({ eventSink: sink }), 'anthropic', { model: 'm', messages: [
+        { role: 'user', content: 'rename it' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Edit', input: { file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: isError, content: isError ? 'String to replace not found in file.' : 'updated' }] },
+      ] });
+      return sink.events.find(event => event.kind === 'observation')?.payload;
+    };
+    expect(edited(false)).toMatchObject({ toolResponse: 'updated' });
+    // ResponseProcessor leaves out the paths of a response with this marker.
+    expect(edited(true)).toMatchObject({ toolResponse: { is_error: true, error: 'String to replace not found in file.' } });
+  });
+
   it('a new agent prompt id is a new turn even when the words and the sent input repeat (Responses previous_response_id)', () => {
     const sink = recordingSink();
     const assembler = new WireCaptureAssembler({ eventSink: sink });
