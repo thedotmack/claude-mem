@@ -467,7 +467,9 @@ export function parseAnthropicCustomHeaders(raw: string | undefined): Record<str
 /** Exported for tests. */
 export async function instantiateServerGenerationProvider(provider: string): Promise<ServerGenerationProvider | null> {
   if (provider === 'claude' || provider === 'anthropic') {
-    const configuredKey = process.env.ANTHROPIC_API_KEY ?? process.env.CLAUDE_MEM_ANTHROPIC_API_KEY ?? '';
+    // `||`, here and for each provider below: docker-compose.yml sets a key the
+    // operator left out to '', which must not hide the other name.
+    const configuredKey = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_MEM_ANTHROPIC_API_KEY || '';
     // An Anthropic-compatible gateway. Only the CLAUDE_MEM_ names: a server
     // started from a shell inherits that shell's ANTHROPIC_BASE_URL and
     // ANTHROPIC_CUSTOM_HEADERS (sanitizeEnv keeps them), which point Claude
@@ -493,7 +495,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     return new ClaudeObservationProvider(opts);
   }
   if (provider === 'gemini') {
-    const configuredKey = process.env.GEMINI_API_KEY ?? process.env.CLAUDE_MEM_GEMINI_API_KEY ?? '';
+    const configuredKey = process.env.GEMINI_API_KEY || process.env.CLAUDE_MEM_GEMINI_API_KEY || '';
     // The shared cmem key lock: a cm_pro_ account key is never sent to Google.
     const [apiKey] = keysForEndpoint(GEMINI_API_URL, configuredKey ? [configuredKey] : []);
     if (!apiKey) {
@@ -507,7 +509,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     return new GeminiObservationProvider(opts);
   }
   if (provider === 'openrouter') {
-    const configuredKey = process.env.OPENROUTER_API_KEY ?? process.env.CLAUDE_MEM_OPENROUTER_API_KEY ?? '';
+    const configuredKey = process.env.OPENROUTER_API_KEY || process.env.CLAUDE_MEM_OPENROUTER_API_KEY || '';
     // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL.
     const baseUrl = resolveEffectiveOpenRouterBaseUrl('', process.env.CLAUDE_MEM_OPENROUTER_BASE_URL);
     // The shared cmem key lock: a cm_pro_ key only with the gateway, and the
@@ -552,7 +554,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
       return null;
     }
     const requiresApiKey = effective.hasExplicitBaseUrl ? !isLocalEndpointUrl(baseUrl) : preset.requiresApiKey;
-    const configuredKey = (process.env.OPENAI_COMPAT_API_KEY ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim();
+    const configuredKey = (process.env.OPENAI_COMPAT_API_KEY || process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY || '').trim();
     // Without a profile the server reads only the single key, as it always has.
     // A profile picks its keyIndexes positions from the single key followed by
     // the OPENAI_COMPAT_API_KEYS pool.
@@ -560,7 +562,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     if (effective.fromProfile) {
       const keyPool = buildKeyPool(
         configuredKey,
-        process.env.OPENAI_COMPAT_API_KEYS ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS ?? '',
+        process.env.OPENAI_COMPAT_API_KEYS || process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || '',
       );
       const selection = selectProfileKeys(keyPool, effective.keyIndexes);
       if (selection.problem) {
