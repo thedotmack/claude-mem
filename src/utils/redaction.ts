@@ -821,6 +821,9 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
 // positives. Each can still be turned off by name via
 // CLAUDE_MEM_REDACT_DISABLED_BUILTINS.
 export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
+  // A quoted password runs to its closing quote, whatever symbols are in it. Without
+  // this, `"hunter2secret,x)y"` kept its last four characters and `"ab&cd;12"` all.
+  { name: 'generic_password', regex: new RegExp(String.raw`(?<=\b(?:\w*_?(?:password|passwd)|\w+_pwd)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}${ESCAPED_QUOTE})(?![<$\[{%])(?=[^\s"'\\]{0,200}[A-Za-z])(?:(?!<redacted )[^\s"'\\]){8,}(?=${ESCAPED_QUOTE})`, 'gi') },
   // `pwd` only as a suffix (`DB_PWD`, `MYSQL_PWD`): the bare `PWD` and
   // `OLDPWD` environment variables hold a working directory, not a secret.
   { name: 'generic_password', regex: genericBuiltinRegex(keyedLookbehind(String.raw`\b(?:\w*_?(?:password|passwd)|\w+_pwd)`)) },
@@ -1325,7 +1328,8 @@ function genericMarkerForKeyedValue(key: string, value: string, config: Redactio
     : null;
   if (!name) return null;
   if (config.disabledBuiltinPatterns?.includes(name)) return null;
-  if (!WHOLE_GENERIC_VALUE.test(value) || !/[A-Za-z]/.test(value)) return null;
+  const isWholeValue = WHOLE_GENERIC_VALUE.test(value) || (name === 'generic_password' && /^(?![<$[{%])\S{8,}$/.test(value));
+  if (!isWholeValue || !/[A-Za-z]/.test(value)) return null;
   return `<redacted type='${name}'/>`;
 }
 
