@@ -296,6 +296,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   netlify_token: (t) => t.includes('nfp_') || t.includes('nfc_') || t.includes('nfo_'),
   vercel_token: (t) => t.includes('vc') && t.includes('_'),
+  cloudinary_url: (t) => t.includes('cloudinary://'),
   tailscale_key: (t) => t.includes('tskey-'),
   fly_token: (t) => t.includes('fo1_') || t.includes('fm1') || t.includes('fm2_'),
   groq_key: (t) => t.includes('gsk_'),
@@ -365,6 +366,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'cookie_header',   regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])(?=${COOKIE_NAME}|${COOKIE_ID}|${COOKIE_ENV_VALUE})${COOKIE_VALUE_CHAR}{4,}`, 'gi') },
   // Its own pattern because `-b` is case-sensitive: curl's `-B` is `--use-ascii`.
   { name: 'curl_cookie',     regex: CURL_COOKIE_REGEX },
+  // Cloudinary credentials in CLOUDINARY_URL form:
+  // `cloudinary://<api key>:<api secret>@<cloud name>`, which .env files,
+  // config dumps and SDK setup snippets print. Key and secret go in one
+  // piece, ahead of url_credentials, which would otherwise keep the key;
+  // the cloud name stays readable.
+  { name: 'cloudinary_url', regex: /\bcloudinary:\/\/\d{8,}:[A-Za-z0-9+\/=_-]{16,}@/g },
   // The password in a URL's userinfo: `postgres://app:hunter2@db/prod`,
   // `redis://:hunter2@cache:6379/0`, `https://user:pass@host/repo.git` (what
   // `git remote -v` and a DATABASE_URL print). Only the password is replaced,
