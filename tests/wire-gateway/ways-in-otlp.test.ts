@@ -202,6 +202,28 @@ describe('OTLP/HTTP JSON receiver', () => {
     expect(eventsOf('session_init')).toMatchObject([{ contentSessionId: 'conv-old', platformSource: 'old-agent', prompt: 'say hello' }]);
   });
 
+  it('reads {role, content} messages whose content is a list of blocks, or its JSON text, as the blocks and not as JSON', async () => {
+    const blocksSpan = span('anthropic.chat', [
+      string('gen_ai.conversation.id', 'conv-blocks'),
+      string('gen_ai.input.messages', JSON.stringify([
+        { role: 'user', content: [{ type: 'text', text: 'read the config' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Reading.' }, { type: 'tool_use', id: 'toolu_cfg', name: 'Read', input: { path: 'a.toml' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_cfg', content: [{ type: 'text', text: 'port = 1' }] }] },
+      ])),
+      string('gen_ai.output.messages', JSON.stringify([{ role: 'assistant', content: [{ type: 'text', text: 'The port is 1.' }] }])),
+    ]);
+    const jsonTextSpan = span('openai.chat', [
+      string('gen_ai.conversation.id', 'conv-blocks-text'),
+      string('gen_ai.prompt.0.role', 'user'), string('gen_ai.prompt.0.content', JSON.stringify([{ type: 'text', text: 'say hi' }])),
+      string('gen_ai.completion.0.role', 'assistant'), string('gen_ai.completion.0.content', '[1, 2] is a list'),
+    ]);
+    expect((await postTraces(exportOf('blocks-agent', [blocksSpan, jsonTextSpan]))).json).toEqual({});
+    expect(eventsOf('session_init').map(event => event.prompt)).toEqual(['read the config', 'say hi']);
+    expect(eventsOf('observation')).toMatchObject([{ toolName: 'Read', toolInput: { path: 'a.toml' }, toolResponse: 'port = 1', toolUseId: 'toolu_cfg' }]);
+    await sleep(TURN_QUIET_MS_FOR_TEST * 4);
+    expect(eventsOf('summarize').map(event => event.lastAssistantMessage).sort()).toEqual(['The port is 1.', '[1, 2] is a list']);
+  });
+
   it('skips an agent captured another way: a wire route (crush), claude-mem\'s native integration (magpie "claude" = Claude Code, always on hooks)', async () => {
     const answer = await postTraces(exportOf('magpie', [magpieGatewaySpan('crush'), magpieGatewaySpan('claude')]));
     expect(answer.json).toEqual({});
