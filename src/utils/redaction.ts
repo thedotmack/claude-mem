@@ -413,6 +413,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // stays readable (https://learn.microsoft.com/azure/storage/common/storage-sas-overview).
   // A Logic Apps or Power Automate trigger URL (what a Teams workflow webhook is)
   // signs with `sv=1.0&sig=` and unpadded base64url.
+  // The signature query parameter of a presigned object-store URL: an S3
+  // `X-Amz-Signature=…` or a Google Cloud Storage `X-Goog-Signature=…` (64 hex
+  // characters each). Anyone holding it can GET or PUT the object until the
+  // URL expires, so the signature is redacted while the rest of the URL stays
+  // readable.
+  { name: 'presigned_url_signature', regex: /(?<=X-Amz-Signature=)[0-9a-f]{64}|(?<=X-Goog-Signature=)[0-9a-f]{64}/gi },
   { name: 'azure_sas_signature', regex: /(?<=(?:[?&;]|\\{1,3}u0026|[ \"']|^)sig=)(?:[A-Za-z0-9+\/]|%2[BbFf]){43}(?:=|%3[Dd])|(?<=(?:[?&]|\\{1,3}u0026|&amp;)sv=1\.0(?:&|\\{1,3}u0026|&amp;)sig=)[A-Za-z0-9_-]{43}(?![\w-])/g },
   // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
   // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
