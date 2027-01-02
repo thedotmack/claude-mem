@@ -474,10 +474,10 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (function_definition name: (name) @name body: (_) @signature_body) @func @native_signature
 (program (expression_statement (assignment_expression left: (variable_name) @name right: [(anonymous_function body: (_) @signature_body) (arrow_function body: (_) @signature_body)]) @const_func @native_signature))
 (program (expression_statement (assignment_expression right: [(anonymous_function) (arrow_function)]) @unfold_inner) @unfold_outer)
-(class_declaration name: (name) @name) @cls
-(interface_declaration name: (name) @name) @iface
-(trait_declaration name: (name) @name) @trait_def
-(enum_declaration name: (name) @name) @enm
+(class_declaration name: (name) @name body: (_) @signature_body) @cls @native_signature
+(interface_declaration name: (name) @name body: (_) @signature_body) @iface @native_signature
+(trait_declaration name: (name) @name body: (_) @signature_body) @trait_def @native_signature
+(enum_declaration name: (name) @name body: (_) @signature_body) @enm @native_signature
 (anonymous_class body: (_) @signature_body) @anonymous_class @native_signature
 (method_declaration name: (name) @name body: (_)? @signature_body) @method @native_signature
 (property_declaration (property_element name: (variable_name) @name) (property_hook_list) @signature_body) @property @native_signature
