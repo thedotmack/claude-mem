@@ -31,6 +31,35 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees writes made with the AWS CLI', () => {
+    for (const command of [
+      'aws s3 cp dist/ s3://acme-site/',
+      'aws s3 rm s3://acme-site/old.txt',
+      'aws s3 mv s3://a/x s3://b/x',
+      'aws s3 sync build/ s3://acme-site/',
+      'aws s3 mb s3://acme-new',
+      'aws s3 rb s3://acme-old',
+      'aws --region eu-west-1 s3 cp a b',
+      'aws s3api put-object --bucket acme --key k --body f',
+      'aws s3api delete-objects --bucket acme --delete file.json',
+      'aws s3api create-bucket --bucket acme',
+      'aws configure set aws_secret_access_key x',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'aws s3 ls s3://acme-site/',
+      'aws s3 presign s3://acme-site/f',
+      'aws s3api list-objects-v2 --bucket acme',
+      'aws s3api get-object --bucket acme --key k out',
+      'aws sts get-caller-identity',
+      'aws configure list',
+      'aws configure get region',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },
