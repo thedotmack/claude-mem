@@ -296,6 +296,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   netlify_token: (t) => t.includes('nfp_') || t.includes('nfc_') || t.includes('nfo_'),
   vercel_token: (t) => t.includes('vc') && t.includes('_'),
+  cal_com_key: (t) => t.includes('cal_'),
   tailscale_key: (t) => t.includes('tskey-'),
   fly_token: (t) => t.includes('fo1_') || t.includes('fm1') || t.includes('fm2_'),
   groq_key: (t) => t.includes('gsk_'),
@@ -651,6 +652,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // VERCEL_TOKEN lines and `vercel --token …` commands print. Vercel gives no
   // length, so the floor is the 24 characters its tokens without a prefix have.
   { name: 'vercel_token', regex: /\bvc[ipark]_[A-Za-z0-9]{24,}(?!\w)/g },
+  // Cal.com API keys: live keys are `cal_live_` + body, test keys start at
+  // `cal_` (https://cal.com/docs/api-reference/v2/introduction). They are
+  // passed as `?apiKey=…` query parameters and Authorization bearers, bare.
+  // The body is a long alphanumeric run, so the floor is 32 characters.
+  { name: 'cal_com_key', regex: /\bcal_(?:live_)?[A-Za-z0-9]{32,}(?!\w)/g },
   // Tailscale keys: the type, an id and the secret, as in
   // `tskey-auth-<id>-<secret>`
   // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
