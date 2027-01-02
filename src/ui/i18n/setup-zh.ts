@@ -1,4 +1,11 @@
 export const setupZh: Record<string, string> = {
+  "Card required. $0 today, then $12/month after 30 days. Cancel anytime.": "需要绑定银行卡。今日 $0，30 天后每月 $12。随时可取消。",
+  "Use this device code on the device approval screen after signing in — not the sign-in code from your email.": "请在登录后于设备批准页面输入此设备码——不是您邮件中的登录验证码。",
+  "cmem.ai asks for this device code on the device approval screen after checkout — not the sign-in code from your email.": "cmem.ai 会在结账后的设备批准页面要求输入此设备码——不是您邮件中的登录验证码。",
+  "Copy setup link": "复制设置链接",
+  "No new tab? Use Open Cloud Sync setup or copy the setup link.": "没有打开新标签页？请使用“打开 Cloud Sync 设置”或复制设置链接。",
+  "Link this install ID to my cmem.ai Cloud Sync account": "将此安装 ID 关联到我的 cmem.ai Cloud Sync 账户",
+  "Optional. Helps us connect setup and Cloud Sync reliability metrics. No prompts, code, or memory content are shared.": "可选。有助于我们关联设置与 Cloud Sync 可靠性指标。绝不分享提示、代码或记忆内容。",
   "Keep this page open while you start your trial.": "开始试用时请保持此页面打开。",
   "This starts the trial only. Reopen the installer to connect this computer.": "这只会启动试用。要连接这台电脑，请重新打开安装程序。",
   "No new tab? Select Reopen Cloud Sync setup to continue with this computer.": "没有打开新标签页？请选择“重新打开 Cloud Sync 设置”，在这台电脑上继续。",

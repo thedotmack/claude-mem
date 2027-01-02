@@ -1,5 +1,6 @@
-import { ArrowRightIcon } from 'lucide-react'
+import { ArrowRightIcon, CopyIcon, ExternalLinkIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { SaveButton } from '@/components/save-button'
 import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { Spinner } from '@/components/ui/spinner'
 import { interpolate, useI18n } from '@/lib/i18n'
@@ -63,7 +64,7 @@ function DeviceCode({ code, trial }: { code: string; trial: boolean }) {
       <Label className="device-code-label" id="device-code-label">{t('Your device code')}</Label>
       <CopyText text={code} label={t('Copy code')} copiedStatus={t('Code copied.')} notCopiedStatus={t('Select and copy the code above.')}
         className="device-code-row" valueClassName="device-code-value" statusClassName="device-code-status">
-        <p className="device-code-hint">{t(trial ? 'Paste this code in the cmem.ai tab, then approve this device.' : 'cmem.ai asks for this code after checkout.')}</p>
+        <p className="device-code-hint">{t(trial ? 'Use this device code on the device approval screen after signing in — not the sign-in code from your email.' : 'cmem.ai asks for this device code on the device approval screen after checkout — not the sign-in code from your email.')}</p>
       </CopyText>
     </div>
   )
@@ -72,6 +73,11 @@ function DeviceCode({ code, trial }: { code: string; trial: boolean }) {
 /** A code past its expiry no longer connects this device, so the page stops offering it (no expiry: it stays). */
 const codeLive = (checkout: SetupCheckoutView) => !!checkout.userCode
   && (!checkout.expiresAt || Number.isNaN(Date.parse(checkout.expiresAt)) || Date.now() < Date.parse(checkout.expiresAt))
+
+const isHttpsUrl = (value: string | null | undefined): value is string => {
+  if (!value) return false
+  try { return new URL(value).protocol === 'https:' } catch { return false }
+}
 
 /** Renders the screen again just after `at` (ISO), so a code leaves it when it expires even if no frame arrives. */
 function useRenderAfter(at: string | null | undefined) {
@@ -133,10 +139,14 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   const [openAttempt, setOpenAttempt] = useState(0)
   const slowOpen = useSlowRequest(state === 'requested' || state === 'waiting', openAttempt)
   const openTrial = () => { setOpenAttempt((n) => n + 1); onOpen() }
-  const currentCode = state === 'waiting' && !installerStopped && checkout?.userCode && codeLive(checkout)
+  const isPending = state === 'waiting' || state === 'requested'
+  const pairingExpired = !!checkout?.expiresAt && !Number.isNaN(Date.parse(checkout.expiresAt)) && Date.now() >= Date.parse(checkout.expiresAt)
+  const currentCode = isPending && !installerStopped && checkout?.userCode && codeLive(checkout)
     ? checkout.userCode : null
+  const liveUrl = isPending && !installerStopped && !pairingExpired && isHttpsUrl(checkout?.url)
+    ? checkout.url : null
   const trialCode = monthlyTrial && !!currentCode
-  const waitingForCode = monthlyTrial && !installerStopped && (state === 'requested' || state === 'waiting') && !currentCode
+  const waitingForCode = monthlyTrial && !installerStopped && isPending && !currentCode
   const cloudPrice = offer.interval === 'year'
     ? interpolate(t('{amount} / year'), { amount: money(offer.cents) })
     : perMonth(offer.cents, t)
@@ -170,7 +180,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
               <div><dt>{t(offer.trialDays ? noCardWording ? 'If you continue after 30 days' : 'After 30 days' : 'Cloud Sync annual plan')}</dt><dd>{cloudPrice}</dd></div>
             </dl>
             <div className="checkout-notes">
-              <p>{t(!offer.trialDays ? '$99 today. Renews yearly. No trial.' : noCardWording ? 'No card needed for your first trial. Add a card later if you want to continue.' : 'Your first 30 days are free, then $12/month. Cancel anytime.')}</p>
+              <p>{t(!offer.trialDays ? '$99 today. Renews yearly. No trial.' : noCardWording ? 'No card needed for your first trial. Add a card later if you want to continue.' : 'Card required. $0 today, then $12/month after 30 days. Cancel anytime.')}</p>
             </div>
             <Collapsible className="checkout-terms">
               <CollapsibleFoldTrigger>{t('Billing details')}</CollapsibleFoldTrigger>
@@ -200,8 +210,22 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
         </div>
       </div>
       <SetupActions back={back}>
-        {/* Paid: the way on. Otherwise "Open checkout", unless no installer is left to open it (the page's alert says how to restart). */}
+        {/* Paid: the way on. When a live pairing URL is present, open or copy it directly instead of looping spawnSync('open'). */}
         {state === 'paid' ? <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
+          : liveUrl ? <>
+            <SaveButton key={liveUrl} type="button" className="secondary"
+              onClick={async () => { try { await navigator.clipboard.writeText(liveUrl); return true } catch { return false } }}
+              icon={<CopyIcon aria-hidden="true" />}
+              savingLabel={t('Copying…')} savedLabel={t('Copied')} notSavedLabel={t('Not copied')}>
+              {t('Copy setup link')}
+            </SaveButton>
+            <a className="primary" href={liveUrl} target="_blank" rel="noopener noreferrer">
+              {t(legacyHosted ? 'Open checkout' : 'Open Cloud Sync setup')} <ExternalLinkIcon aria-hidden="true" />
+            </a>
+            {slowOpen && state === 'waiting' && (
+              <p role="status">{t('No new tab? Use Open Cloud Sync setup or copy the setup link.')}</p>
+            )}
+          </>
           : monthlyTrial ? <>
             {/* The device link goes with the trial, so starting the trial connects this computer too. Only when the
                 installer can't make that link (failed, or no installer left) does the page offer the bare trial page. */}

@@ -231,6 +231,8 @@ const realFetch = globalThis.fetch;
 const { CMEM_INSTALLER_OAUTH_START_URL, CMEM_INSTALLER_OAUTH_POLL_URL } = await import('../../src/npx-cli/cmem-pro-costs.js');
 const pairingStarts: number[] = [];
 const pairingStartHeaders: Headers[] = [];
+const pairingStartBodies: Array<Record<string, unknown>> = [];
+const telemetryEvents: Array<Record<string, unknown>> = [];
 /** What cmem.ai's pairing poll answers next, in order (a 410 is a cancelled or expired checkout). */
 const pollAnswers: Array<{ status: number; body: unknown }> = [];
 const READY_BODY = {
@@ -262,7 +264,9 @@ const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: an
   if (url === CMEM_INSTALLER_OAUTH_START_URL) {
     pairingStarts.push(Date.now());
     pairingStartHeaders.push(new Headers(init?.headers));
-    const monthly = JSON.parse(String(init?.body)).cloud_sync_offer === 'cloud_sync_monthly';
+    const parsedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    pairingStartBodies.push(parsedBody);
+    const monthly = parsedBody.cloud_sync_offer === 'cloud_sync_monthly';
     return Response.json({
       pairing_id: pairingId, secret: 'b'.repeat(48), user_code: 'ABCD-EFGH', poll_interval: 3, expires_in: 900,
       authorization_url: `${startOrigin}/login?next=${encodeURIComponent(`/api/pro/trial/claim?pairing=${pairingId}&login_only=1`)}`,
@@ -271,6 +275,10 @@ const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: an
         cloud_sync_contract: 1, cloud_sync_offer: 'cloud_sync_monthly',
       } : { checkout_url: `${startOrigin}/api/pro/trial/claim?pairing=${pairingId}&trial=1` }),
     });
+  }
+  if (url.endsWith('/capture/')) {
+    telemetryEvents.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return new Response(null, { status: 204 });
   }
   unexpected.push(url);
   throw new Error(`Unexpected HTTP ${url}`);
@@ -284,10 +292,11 @@ beforeEach(async () => {
   rmSync(statePath, { force: true });
   rmSync(sessionPath, { force: true });
   rmSync(intentCredentialsPath, { force: true });
+  rmSync(join(data, 'telemetry.json'), { force: true });
   writeFileSync(settingsPath, JSON.stringify(baseSettings, null, 2));
   lines.length = 0; questions.length = 0; ranTasks.length = 0; offeredTasks.length = 0; opened.length = 0;
   textAnswers.length = 0; questionsAtOpen.length = 0; signupRequests.length = 0;
-  pairingStarts.length = 0; pairingStartHeaders.length = 0; setupRequests.length = 0; unexpected.length = 0; workerStarts = 0; pollAnswers.length = 0;
+  pairingStarts.length = 0; pairingStartHeaders.length = 0; pairingStartBodies.length = 0; telemetryEvents.length = 0; setupRequests.length = 0; unexpected.length = 0; workerStarts = 0; pollAnswers.length = 0;
   workerStartStates.length = 0;
   workerStartSessions.length = 0;
   workerStartSettings.length = 0;
@@ -752,6 +761,50 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     await browserPost('/api/setup/complete', {});
     await install;
     expect(readSettings().CLAUDE_MEM_PRO_TRIAL_STATE).toBe('active');
+  });
+
+  it('persists explicit browser telemetryAccountLink opt-in and emits install_id on OAuth start and install_completed', async () => {
+    const { ACCOUNT_LINK_VERSION, consentedInstallId, loadTelemetryConfig } = await import('../../src/services/telemetry/consent.js');
+    const prevDnt = process.env.DO_NOT_TRACK;
+    delete process.env.DO_NOT_TRACK;
+    try {
+      const installing = runInstallCommand({});
+      const waiting = await waitForInstall('waiting');
+      expect(waiting.install.catalog.telemetryLocked).toBe(false);
+      expect(waiting.install.catalog.defaults.telemetryAccountLink).toBe(false);
+      const installRes = await browserPost('/api/setup/install', {
+        ...waiting.install.catalog.defaults,
+        agents: ['claude-code'],
+        telemetryEnabled: true,
+        telemetryAccountLink: true,
+      });
+      expect(installRes.status).toBe(200);
+      await waitForInstall('ready');
+      const config = loadTelemetryConfig();
+      expect(config?.enabled).toBe(true);
+      expect(config?.accountLink?.version).toBe(ACCOUNT_LINK_VERSION);
+      const id = consentedInstallId(process.env, config);
+      expect(id).toBeTruthy();
+
+      pollAnswers.push({ status: 200, body: {
+        status: 'ready', plan: 'cloud_sync', user_id: '11111111-1111-4111-8111-111111111111',
+        setup_token: 'fixture-only', hub_url: 'https://cmem.ai/api/sync',
+      } });
+      expect((await browserPost('/api/setup/choice', {
+        branch: 'go', memoryBilling: 'existing', openCheckout: true, cloudSyncOffer: 'cloud_sync_monthly',
+      })).status).toBe(200);
+      await waitForCheckout('paid');
+      expect((await browserPost('/api/setup/complete', {})).status).toBe(200);
+      await installing;
+
+      expect(pairingStartBodies).toHaveLength(1);
+      expect(pairingStartBodies[0].install_id).toBe(id);
+      const completed = telemetryEvents.find(event => event.event === 'install_completed');
+      expect(completed).toBeDefined();
+      expect((completed?.properties as Record<string, unknown>)?.install_id).toBe(id);
+    } finally {
+      if (prevDnt !== undefined) process.env.DO_NOT_TRACK = prevDnt;
+    }
   });
 
   it('At Home: Finish Setup while the extraction runs finishes the terminal without restarting the worker, so the run goes on', async () => {

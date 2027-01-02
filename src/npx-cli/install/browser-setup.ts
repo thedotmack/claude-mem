@@ -16,20 +16,24 @@ import { settingsTarget, type SettingsDocument } from '../../shared/settings-doc
 export const WORKER_REQUEST_TIMEOUT_MS = 5_000;
 
 /**
- * Puts the code of the pairing the open checkout waits on beside "Waiting for this device to connect…" on the setup
- * page. A resumed installer runs hidden, so the page is the only place the person can see it.
+ * Puts the code (and optional validated live pairing URL) of the pairing the open checkout waits on beside
+ * "Waiting for this device to connect…" on the setup page. A resumed installer runs hidden, so the page is the only
+ * place the person can see it.
  */
-export type ShowDeviceCode = (code: SetupDeviceCode) => Promise<void>;
+export type ShowDeviceCode = (code: SetupDeviceCode, checkoutUrl?: string) => Promise<void>;
 
 /** On The Go checkout on the existing pairing path (funnel Phase 8). */
 export interface BrowserCheckout {
   /**
    * Opens the pairing's checkout and waits for it however long it takes; true once paid and the settings are saved.
    * Shows each pairing's code before opening that pairing's page.
+   * `signal` aborts the wait quietly when the person switches plans on the setup page.
    */
-  run: (showCode: ShowDeviceCode) => Promise<boolean>;
+  run: (showCode: ShowDeviceCode, signal?: AbortSignal) => Promise<boolean>;
   /** The page asked again while a checkout is open: open the same checkout page again (a fresh one once it expired). */
   reopen: (showCode: ShowDeviceCode) => void | Promise<void>;
+  /** Drops any held pairing when the person changes plan so a stale pairing is never reused. */
+  reset?: () => void;
   /** Why the latest run ended unpaid, for setup telemetry. */
   failureReason?: () => SetupCheckoutFailure | null;
   /**
@@ -59,8 +63,9 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
   /**
    * Opens the pairing's page and notes its code unless `opened`, waits for it, and saves what it delivers: true once
    * paid. `superseded` answers true once a fresh pairing replaced this one, so its wait ends without a timeout notice.
+   * `signal` aborts the wait quietly when the person switches plans.
    */
-  complete: (pairing: P, opened: boolean, superseded: () => Promise<boolean>) => Promise<boolean>;
+  complete: (pairing: P, opened: boolean, superseded: () => Promise<boolean>, signal?: AbortSignal) => Promise<boolean>;
   /** Prints the code in the terminal, as `complete` does for a page it opens itself. */
   noteCode: (pairing: P) => void;
   openBrowser: (url: string) => void;
@@ -80,25 +85,32 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
   let running = false;
   return {
     hold: (pairing) => { held = pairing; },
+    reset: () => { held = null; replacement = null; },
     failureReason: deps.failureReason,
-    run: async (showCode) => {
+    run: async (showCode, signal) => {
       runs++;
       running = true;
       // A replacement left by an earlier run belongs to that run.
       replacement = null;
       try {
+        if (signal?.aborted) { held = null; return false; }
         if (!held || expired(held)) held = await deps.start();
+        if (signal?.aborted) { held = null; return false; }
         let pairing: P = held;
         let opened = false;
         for (;;) {
-          await showCode(deviceCodeOf(pairing));
+          if (signal?.aborted) { held = null; return false; }
+          await showCode(deviceCodeOf(pairing), pairing.checkoutUrl);
+          if (signal?.aborted) { held = null; return false; }
           const current = pairing;
           // The replacement a reopen is starting for this pairing, if any: its wait then ends quietly.
           const superseded = async () => {
+            if (signal?.aborted) return true;
             const next = replacement ? await replacement : null;
             return next !== null && next !== current;
           };
-          if (await deps.complete(pairing, opened, superseded)) return true;
+          if (await deps.complete(pairing, opened, superseded, signal)) return true;
+          if (signal?.aborted) { held = null; return false; }
           const next = replacement ? await replacement : null;
           replacement = null;
           if (!next) { held = null; return false; }
@@ -132,7 +144,7 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
         deps.noteCode(fresh);
         // The terminal has the code (noteCode); a worker that did not take it must not stop the fresh pairing.
         try {
-          await showCode(deviceCodeOf(fresh));
+          await showCode(deviceCodeOf(fresh), fresh.checkoutUrl);
         } catch (error) {
           deps.log.warn(`Could not show the device code on the setup page: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -265,12 +277,28 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
       await sleep(pollIntervalMs);
     }
   };
-  const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: Exclude<SetupCheckoutState, 'requested'>, deviceCode?: SetupDeviceCode | null, checkoutFailure?: SetupCheckoutFailure): Promise<void> => {
+  const report = async (
+    stage: SetupInstallerStage,
+    error: string | null = null,
+    checkout?: Exclude<SetupCheckoutState, 'requested'>,
+    deviceCode?: SetupDeviceCode | null,
+    checkoutFailure?: SetupCheckoutFailure,
+    checkoutUrl?: string | null,
+  ): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/installer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      // Only a waiting checkout carries the code; paid and failed reports leave it out, which clears it.
-      body: JSON.stringify(checkout ? { stage, error, checkout, ...(checkout === 'waiting' && deviceCode ? { deviceCode } : {}), ...(checkoutFailure ? { checkoutFailure } : {}) } : { stage, error }),
+      // Only a waiting checkout carries the code & url; paid and failed reports leave them out, which clears them.
+      body: JSON.stringify(checkout
+        ? {
+          stage,
+          error,
+          checkout,
+          ...(checkout === 'waiting' && deviceCode ? { deviceCode } : {}),
+          ...(checkout === 'waiting' && checkoutUrl ? { checkoutUrl } : {}),
+          ...(checkoutFailure ? { checkoutFailure } : {}),
+        }
+        : { stage, error }),
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) throw await workerResponseError(response, `The worker did not take the installer stage ${stage}`);
@@ -317,76 +345,116 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     }
   }
 
+  const sameChoice = (a: SetupChoice | null | undefined, b: SetupChoice): boolean =>
+    !!a && a.chosenAt === b.chosenAt && a.branch === b.branch && a.memoryBilling === b.memoryBilling
+    && a.cloudSyncOffer === b.cloudSyncOffer && a.shareWorkView === b.shareWorkView;
+
   let chosen = await waitFor((state) => state.choice !== null);
   let choice = chosen.choice as SetupChoice;
   let stage: SetupInstallerStage;
-  for (;;) {
-    try {
-      stage = await deps.applyChoice(choice, chosen);
-      break;
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      await report('failed', message);
-      // A new browser submission, even of the same branch, explicitly authorizes retry.
-      chosen = await waitFor(state => state.choice !== null && state.choice.chosenAt !== choice.chosenAt);
-      choice = chosen.choice as SetupChoice;
-    }
-  }
-  await report(stage);
-
-  // On The Go: each checkout the page asks for runs here, on the pairing the installer holds. A failed or cancelled
-  // checkout is reported and the page can ask again; there is no time limit on either side.
-  let handledRequests = 0;
   let checkoutPaid = false;
-  const newRequest = (state: SetupStateView) => stage === 'go-awaiting-checkout' && !checkoutPaid && !!deps.checkout
-    && state.checkout?.state === 'requested' && state.checkout.requests > handledRequests;
+
   for (;;) {
-    const state = await waitFor((current) => current.status === 'complete' || newRequest(current));
-    if (state.status === 'complete') return { choice, stage, state, checkoutPaid };
-    handledRequests = state.checkout!.requests;
-    // A new run may start a new pairing, so no code shows until the run says which pairing it waits on.
-    let deviceCode = null as SetupDeviceCode | null;
-    await report(stage, null, 'waiting');
-    let settled = false;
-    // Every waiting report from here on carries the code of the pairing the open checkout waits on.
-    const showCode: ShowDeviceCode = async (code) => {
-      deviceCode = code;
-      if (!settled) await report(stage, null, 'waiting', code);
-    };
-    // While the checkout is open, a repeat Continue on the page opens it again.
-    const watchForRepeats = (async () => {
-      while (!settled) {
-        await sleep(pollIntervalMs);
-        const current = settled ? null : await readState();
-        if (current && newRequest(current)) {
-          handledRequests = current.checkout!.requests;
-          await deps.checkout!.reopen(showCode);
-          // A reopen past the pairing's expiry that started no fresh pairing leaves a dead code: the page shows none.
-          if (deviceCode?.expiresAt && Date.now() >= Date.parse(deviceCode.expiresAt)) deviceCode = null;
-          if (!settled) await report(stage, null, 'waiting', deviceCode);
-        }
-      }
-    })().then(
-      () => ({ ok: true as const }),
-      (error: unknown) => {
-        // Observe failures immediately without interrupting checkout before it persists paid credentials.
+    for (;;) {
+      try {
+        stage = await deps.applyChoice(choice, chosen);
+        break;
+      } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        deps.log.warn(`${message} Waiting for the open checkout to finish before stopping setup.`);
-        return { ok: false as const, error };
-      },
-    );
-    let failure: string | null = null;
-    try { checkoutPaid = await deps.checkout!.run(showCode); }
-    catch (error: unknown) { failure = error instanceof Error ? error.message : String(error); }
-    settled = true;
-    if (checkoutPaid && deps.checkout!.onPaid) {
-      await deps.checkout!.onPaid();
-      await waitFor(() => true); // It may have restarted the worker, which can still be coming back.
+        await report('failed', message);
+        // A new browser submission, even of the same branch, explicitly authorizes retry.
+        chosen = await waitFor(state => state.choice !== null && !sameChoice(state.choice, choice));
+        choice = chosen.choice as SetupChoice;
+      }
     }
-    const watcherOutcome = await watchForRepeats;
-    if (checkoutPaid) await report(stage, null, 'paid');
-    else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
-    if (!watcherOutcome.ok) throw watcherOutcome.error;
+    await report(stage);
+
+    // On The Go: each checkout the page asks for runs here, on the pairing the installer holds. A failed or cancelled
+    // checkout is reported and the page can ask again; there is no time limit on either side. While checkout is unpaid,
+    // the person can go Back and switch plans (e.g. to This computer / Free or Annual); we detect the choice change,
+    // abort the pending checkout wait cleanly without creating a duplicate checkout, and apply the new choice.
+    let handledRequests = 0;
+    const canChangeChoice = () => stage === 'go-awaiting-checkout' && !checkoutPaid;
+    const newRequest = (state: SetupStateView) => stage === 'go-awaiting-checkout' && !checkoutPaid && !!deps.checkout
+      && state.checkout?.state === 'requested' && state.checkout.requests > handledRequests;
+    let switchedChoice: SetupStateView | null = null;
+    for (;;) {
+      const state = await waitFor((current) =>
+        current.status === 'complete'
+        || (canChangeChoice() && current.choice !== null && !sameChoice(current.choice, choice))
+        || newRequest(current));
+      if (state.status === 'complete') return { choice, stage, state, checkoutPaid };
+      if (canChangeChoice() && state.choice !== null && !sameChoice(state.choice, choice)) {
+        switchedChoice = state;
+        break;
+      }
+      handledRequests = state.checkout!.requests;
+      // A new run may start a new pairing, so no code shows until the run says which pairing it waits on.
+      let deviceCode = null as SetupDeviceCode | null;
+      let checkoutUrl = null as string | null;
+      await report(stage, null, 'waiting');
+      let settled = false;
+      const checkoutAbort = new AbortController();
+      // Every waiting report from here on carries the code & url of the pairing the open checkout waits on.
+      const showCode: ShowDeviceCode = async (code, url) => {
+        deviceCode = code;
+        checkoutUrl = url ?? null;
+        if (!settled && !checkoutAbort.signal.aborted) await report(stage, null, 'waiting', code, undefined, checkoutUrl);
+      };
+      // While the checkout is open, a repeat Continue on the page opens it again; a changed plan aborts the wait cleanly.
+      const watchForRepeats = (async () => {
+        while (!settled) {
+          await sleep(pollIntervalMs);
+          const current = settled ? null : await readState();
+          if (!current || settled) continue;
+          if (current.choice !== null && !sameChoice(current.choice, choice)) {
+            switchedChoice = current;
+            checkoutAbort.abort();
+            return;
+          }
+          if (newRequest(current)) {
+            handledRequests = current.checkout!.requests;
+            await deps.checkout!.reopen(showCode);
+            // A reopen past the pairing's expiry that started no fresh pairing leaves a dead code: the page shows none.
+            if (deviceCode?.expiresAt && Date.now() >= Date.parse(deviceCode.expiresAt)) {
+              deviceCode = null;
+              checkoutUrl = null;
+            }
+            if (!settled && !checkoutAbort.signal.aborted) await report(stage, null, 'waiting', deviceCode, undefined, checkoutUrl);
+          }
+        }
+      })().then(
+        () => ({ ok: true as const }),
+        (error: unknown) => {
+          // Observe failures immediately without interrupting checkout before it persists paid credentials.
+          const message = error instanceof Error ? error.message : String(error);
+          deps.log.warn(`${message} Waiting for the open checkout to finish before stopping setup.`);
+          return { ok: false as const, error };
+        },
+      );
+      let failure: string | null = null;
+      try { checkoutPaid = await deps.checkout!.run(showCode, checkoutAbort.signal); }
+      catch (error: unknown) { failure = error instanceof Error ? error.message : String(error); }
+      settled = true;
+      if (checkoutPaid && deps.checkout!.onPaid) {
+        await deps.checkout!.onPaid();
+        await waitFor(() => true); // It may have restarted the worker, which can still be coming back.
+      }
+      const watcherOutcome = await watchForRepeats;
+      if (checkoutPaid) {
+        await report(stage, null, 'paid');
+        if (!watcherOutcome.ok) throw watcherOutcome.error;
+      } else if (switchedChoice) {
+        if (!watcherOutcome.ok) throw watcherOutcome.error;
+        break;
+      } else {
+        await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
+        if (!watcherOutcome.ok) throw watcherOutcome.error;
+      }
+    }
+    deps.checkout?.reset?.();
+    chosen = switchedChoice!;
+    choice = chosen.choice as SetupChoice;
   }
 }
 

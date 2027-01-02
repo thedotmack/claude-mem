@@ -4,7 +4,7 @@ export const GROK_BUILD_PLATFORM_SOURCE = 'grok-build';
 
 /** Exact platform names accepted by the Antigravity hook command. */
 export function isAntigravityHookPlatform(platform: string): boolean {
-  return ['antigravity-cli', 'antigravity', 'antigravity-ide', 'agy'].includes(platform);
+  return ['antigravity-cli', 'antigravity', 'antigravity-app', 'antigravity-ide', 'agy'].includes(platform);
 }
 
 function sanitizeRawSource(value: string): string {

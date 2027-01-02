@@ -1,4 +1,11 @@
 export const setupRu: Record<string, string> = {
+  "Card required. $0 today, then $12/month after 30 days. Cancel anytime.": "Требуется карта. 0 $ сегодня, затем 12 $/мес. через 30 дней. Отмена в любой момент.",
+  "Use this device code on the device approval screen after signing in — not the sign-in code from your email.": "Введите этот код устройства на экране подтверждения устройства после входа — это не код входа из электронной почты.",
+  "cmem.ai asks for this device code on the device approval screen after checkout — not the sign-in code from your email.": "cmem.ai запросит этот код устройства на экране подтверждения устройства после оплаты — это не код входа из электронной почты.",
+  "Copy setup link": "Скопировать ссылку настройки",
+  "No new tab? Use Open Cloud Sync setup or copy the setup link.": "Вкладка не открылась? Нажмите «Открыть настройку Cloud Sync» или скопируйте ссылку настройки.",
+  "Link this install ID to my cmem.ai Cloud Sync account": "Связать этот ID установки с моей учётной записью cmem.ai Cloud Sync",
+  "Optional. Helps us connect setup and Cloud Sync reliability metrics. No prompts, code, or memory content are shared.": "Необязательно. Помогает связать показатели надёжности настройки и Cloud Sync. Запросы, код и содержимое памяти не передаются.",
   "Keep this page open while you start your trial.": "Оставьте эту страницу открытой, пока начинаете пробный период.",
   "This starts the trial only. Reopen the installer to connect this computer.": "Начнётся только пробный период. Чтобы подключить этот компьютер, снова откройте установщик.",
   "No new tab? Select Reopen Cloud Sync setup to continue with this computer.": "Вкладка не открылась? Выберите «Открыть настройку Cloud Sync заново», чтобы продолжить на этом компьютере.",

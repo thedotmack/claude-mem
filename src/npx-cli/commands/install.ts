@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { consentedInstallId, explainTelemetryConsent, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { consentedInstallId, explainTelemetryConsent, installIdLinkAllowed, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -1004,7 +1004,8 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       const description = source.match(/^description:\s*(.+)$/m)?.[1]?.replace(/^["']|["']$/g, '') ?? '';
       return { id: entry.name, label: entry.name, description, required: RUNTIME_REQUIRED_SKILLS.has(entry.name) };
     }).sort((a, b) => a.id.localeCompare(b.id));
-  const consent = explainTelemetryConsent(process.env, loadTelemetryConfig());
+  const telemetryConfig = loadTelemetryConfig();
+  const consent = explainTelemetryConsent(process.env, telemetryConfig);
   // A saved model outside the accepted set (a gateway model after switching auth, or an old pinned id) would make
   // the browser's At Home step throw in promptClaudeModel; offer the default instead and leave the saved value alone.
   const savedModel = options.model ?? String(getSetting('CLAUDE_MEM_MODEL') || 'haiku');
@@ -1018,6 +1019,7 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       disableAutoMemory: options.disableAutoMemory === true
         || readJsonSafe<Record<string, any>>(claudeSettingsPath(), {}).env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '1',
       telemetryEnabled: consent.enabled,
+      telemetryAccountLink: installIdLinkAllowed(process.env, telemetryConfig),
       claudeModel,
       ...(options.dshProfile ? { dshProfile: options.dshProfile } : {}),
     },
@@ -1077,7 +1079,7 @@ export function copyPluginToMarketplace(marketplaceDir = marketplaceDirectory())
     if (!existsSync(sourcePath)) continue;
 
     if (existsSync(destPath)) {
-      rmSync(destPath, { recursive: true, force: true });
+      rmSync(destPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
     cpSync(sourcePath, destPath, {
       recursive: true,
@@ -1092,7 +1094,7 @@ export function copyPluginToMarketplace(marketplaceDir = marketplaceDirectory())
         if (!existsSync(shared)) continue;
         const wrapper = join(destPath, 'skills', name, 'SKILL.md');
         ensureDirectoryExists(dirname(wrapper));
-        rmSync(wrapper, { force: true });
+        rmSync(wrapper, { force: true, maxRetries: 5, retryDelay: 200 });
         cpSync(shared, wrapper);
       }
     }
@@ -1173,7 +1175,7 @@ export async function copyPluginToCache(version: string): Promise<void> {
   const sourcePluginDirectory = npmPackagePluginDirectory();
   const cachePath = pluginCacheDirectory(version);
 
-  rmSync(cachePath, { recursive: true, force: true });
+  rmSync(cachePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   ensureDirectoryExists(cachePath);
   cpSync(sourcePluginDirectory, cachePath, { recursive: true, force: true });
   applyInstalledSkillSelection(cachePath);
@@ -2151,7 +2153,7 @@ export async function startInstallerOAuthPairing(
   }, opts.teamInvite);
   // Sign-in has no verified account yet. Never reuse a reserved ID on a
   // shared install, or forward one to another command or a dev server.
-  if (installFacts.installState && source === 'npx-installer' && !opts.teamInvite
+  if (installFacts.installState && (source === 'npx-installer' || source === 'npx-installer-deferred') && !opts.teamInvite
       && !config?.linkedCloudSyncUserId && CMEM_INSTALLER_OAUTH_START_URL === 'https://cmem.ai/api/installer/oauth/start') {
     const installId = consentedInstallId(process.env, config);
     if (installId) startBody.install_id = installId;
@@ -2360,8 +2362,17 @@ export function joinFailedMessage(outcome: { reason: string; message: string | n
   return `Could not join the team: ${said}${reason && reason !== 'unknown' ? ` (${reason})` : ''}`;
 }
 
-async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing, phase: InstallerPairingPhase): Promise<InstallerPollOutcome> {
+async function pollInstallerPairingOnce(
+  pairing: InstallerOAuthPairing,
+  phase: InstallerPairingPhase,
+  outerSignal?: AbortSignal,
+): Promise<InstallerPollOutcome> {
   const controller = new AbortController();
+  const onOuterAbort = (): void => controller.abort();
+  if (outerSignal) {
+    if (outerSignal.aborted) return { kind: 'unreachable' };
+    outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), OAUTH_POLL_TIMEOUT_MS);
   try {
     const response = await fetch(CMEM_INSTALLER_OAUTH_POLL_URL, {
@@ -2413,18 +2424,23 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing, phase: I
     return { kind: 'unreachable' };
   } finally {
     clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', onOuterAbort);
   }
 }
 
-function sleepUnlessCancelled(ms: number, isCancelled: () => boolean): Promise<void> {
+function sleepUnlessCancelled(ms: number, isCancelled: () => boolean, signal?: AbortSignal): Promise<void> {
+  if (isCancelled() || signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const startedAt = Date.now();
+    const done = () => {
+      clearInterval(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
     const timer = setInterval(() => {
-      if (isCancelled() || Date.now() - startedAt >= ms) {
-        clearInterval(timer);
-        resolve();
-      }
+      if (isCancelled() || signal?.aborted || Date.now() - startedAt >= ms) done();
     }, 250);
+    signal?.addEventListener('abort', done, { once: true });
   });
 }
 
@@ -2435,8 +2451,9 @@ export async function waitForInstallerPairing(
   /**
    * True once the browser funnel replaced this pairing with a fresh one (createPairingCheckout): its expiry then ends
    * this wait quietly, with no timeout event and no "timed out" line, since the fresh pairing's wait goes on.
+   * `signal`: aborts the wait quietly when the person changes plan in the browser setup funnel.
    */
-  { superseded }: { superseded?: () => Promise<boolean> } = {},
+  { superseded, signal }: { superseded?: () => Promise<boolean>; signal?: AbortSignal } = {},
 ): Promise<InstallerPollOutcome | null> {
   const startedAt = Date.now();
   const rerun = phase === 'teambrain_join' ? 'Run npx claude-mem teambrain join again'
@@ -2461,8 +2478,8 @@ export async function waitForInstallerPairing(
         : pairing.cloudSyncOffer ? 'Waiting for Cloud Sync setup in the browser…' : 'Waiting for CMEM Pro setup in the browser…',
     // A join's invite is redeemed at device approval, on a page that names the team.
     awaiting_approval: phase === 'teambrain_join'
-      ? `Approve this device on the page (code ${pairing.userCode}) to join the team…`
-      : `Enter code ${pairing.userCode} in the browser to approve this device…`,
+      ? `Approve this device on the page (device code ${pairing.userCode}) to join the team…`
+      : `Enter device code ${pairing.userCode} on the device approval screen (not the sign-in code from your email)…`,
   };
   let stage: InstallerPollStage = phase === 'enrollment' ? 'awaiting_checkout' : 'awaiting_login';
   log.info(stageMessages[stage]);
@@ -2499,8 +2516,10 @@ export async function waitForInstallerPairing(
     // share one pairing, so both poll until the server's own expiry.
     const deadline = pairing.expiresAt ?? (startedAt + OAUTH_POLL_BUDGET_MS);
     while (Date.now() < deadline) {
+      if (signal?.aborted) return null;
       if (cancelled) return ended('cancelled');
-      const result = await pollInstallerPairingOnce(pairing, phase);
+      const result = await pollInstallerPairingOnce(pairing, phase, signal);
+      if (signal?.aborted) return null;
       if (cancelled) return ended('cancelled');
       if (result.kind !== 'unreachable') pairing.answered = true;
 
@@ -2533,7 +2552,7 @@ export async function waitForInstallerPairing(
           log.info(stageMessages[stage]);
         }
       }
-      await sleepUnlessCancelled(pairing.pollIntervalMs, () => cancelled);
+      await sleepUnlessCancelled(pairing.pollIntervalMs, () => cancelled, signal);
     }
 
     if (superseded && await superseded()) return null;
@@ -2685,7 +2704,7 @@ async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAu
 
 export function noteDeviceCode(
   pairing: InstallerOAuthPairing,
-  instruction: string = 'Enter this code in the browser to approve this device.',
+  instruction: string = 'Enter this device code on the device approval screen after signing in (not the sign-in code from your email).',
 ): void {
   const message = [
     styleText(['bold', 'cyan'], pairing.userCode),
@@ -2693,7 +2712,7 @@ export function noteDeviceCode(
     instruction,
   ].join('\n');
   if (isInteractive) p.note(message, 'Your device code');
-  else log.info(`Device code: ${pairing.userCode}`);
+  else log.info(`Device code (for device approval, not your email sign-in code): ${pairing.userCode}`);
 }
 
 /**
@@ -2714,9 +2733,10 @@ export async function completeCmemTrialPairing(
   version: string,
   /**
    * `opened`: the browser funnel's reopen already noted this pairing's code and opened its page. `superseded`: a fresh
-   * pairing replaced this one (both from createPairingCheckout; see waitForInstallerPairing).
+   * pairing replaced this one (both from createPairingCheckout; see waitForInstallerPairing). `signal`: aborts quietly
+   * when the person switches plans in the browser setup funnel.
    */
-  { opened = false, superseded }: { opened?: boolean; superseded?: () => Promise<boolean> } = {},
+  { opened = false, superseded, signal }: { opened?: boolean; superseded?: () => Promise<boolean>; signal?: AbortSignal } = {},
 ): Promise<TrialReadyResult | null> {
   if (pairing.delivered) return readyForPairing(pairing, pairing.delivered);
 
@@ -2734,7 +2754,7 @@ export async function completeCmemTrialPairing(
     openBrowser(pairing.checkoutUrl);
   }
 
-  const result = await waitForInstallerPairing(pairing, 'enrollment', version, { superseded });
+  const result = await waitForInstallerPairing(pairing, 'enrollment', version, { superseded, signal });
   if (!result || result.kind !== 'ready') return null;
   const accepted = readyForPairing(pairing, result);
   if (!accepted) { lastCheckoutFailure = 'connection_refused'; return null; }
@@ -2926,8 +2946,8 @@ export async function promptEmailOptIn(version: string): Promise<void> {
  * as a decision. Respects DO_NOT_TRACK (skip entirely: they already answered),
  * CI, and non-TTY. See docs/public/telemetry.mdx for what is/isn't collected.
  */
-async function promptTelemetryOptIn(): Promise<void> {
-  if (!isInteractive) return;
+export async function promptTelemetryOptIn(interactive = isInteractive): Promise<void> {
+  if (!interactive) return;
   if (process.env.CI) return;
   const dnt = process.env.DO_NOT_TRACK;
   if (dnt !== undefined && dnt !== '' && dnt !== '0' && dnt !== 'false') return;
@@ -2944,8 +2964,23 @@ async function promptTelemetryOptIn(): Promise<void> {
   });
   if (p.isCancel(consent)) return;
 
-  recordTelemetryDecision(consent === true);
-  log.success(consent ? 'Thanks! Anonymized usage sharing is on.' : 'No problem — telemetry is off.');
+  let accountLink: boolean | undefined;
+  if (consent === true) {
+    const shouldLink = await p.confirm({
+      message: 'Also link this install ID to your cmem.ai Cloud Sync account? (Optional — default is No)',
+      initialValue: false,
+    });
+    if (!p.isCancel(shouldLink)) accountLink = shouldLink === true;
+  }
+
+  recordTelemetryDecision(consent === true, accountLink === undefined ? undefined : { accountLink });
+  log.success(
+    consent
+      ? accountLink
+        ? 'Thanks! Anonymized usage sharing and account linking are on.'
+        : 'Thanks! Anonymized usage sharing is on (install ID not linked to your account).'
+      : 'No problem — telemetry is off.',
+  );
 }
 
 /**
@@ -3961,8 +3996,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   const startPairing = () => startOnTheGoPairing(version, browserCloudSyncOffer, shareWorkView);
   const onTheGoCheckout = createPairingCheckout<InstallerOAuthPairing>({
     start: startPairing,
-    complete: async (pairing, opened, superseded) => {
-      const delivered = await completeCmemTrialPairing(pairing, version, { opened, superseded });
+    complete: async (pairing, opened, superseded, signal) => {
+      const delivered = await completeCmemTrialPairing(pairing, version, { opened, superseded, signal });
       if (!delivered) return false;
       browserApproval = delivered;
       if (!browserCloudSyncOffer) browserProvider = activateBrowserEnrollment(delivered) ?? browserProvider;
@@ -4038,7 +4073,12 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
                   : 'left-enabled';
                 if (!selection.disableAutoMemory) enableClaudeAutoMemory();
               }
-              if (!installCatalog!.telemetryLocked) recordTelemetryDecision(selection.telemetryEnabled);
+              if (!installCatalog!.telemetryLocked) {
+                const accountLink = selection.telemetryEnabled && selection.telemetryAccountLink !== undefined
+                  ? selection.telemetryAccountLink
+                  : undefined;
+                recordTelemetryDecision(selection.telemetryEnabled, accountLink === undefined ? undefined : { accountLink });
+              }
               if (resumedState?.install?.catalog.emailEnabled) await applyLegacyBrowserEmail(selection, version);
             },
           },
@@ -4415,7 +4455,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         ? 'Save a memory with your agent, then check your Cloud Sync page for its arrival.'
         : 'Saved memories sync across your connected agents and devices.'
       : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; setup also checks the current trial offer there, which sends nothing about you; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
-    ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. ${noCardWording ? 'No card needed for your first trial. ' : ''}${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
+    ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. ${noCardWording ? 'No card needed for your first trial. ' : 'Card required. $0 today, then $12/month after 30 days. Cancel anytime. '}${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
     ``,
     `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,
   ];

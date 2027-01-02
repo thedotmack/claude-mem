@@ -5,7 +5,7 @@ export const MCP_TOOL_CALLS_SHOWN = 5;
 const RETRIEVAL_TOOLS = new Set([
   'team_guardrails', 'team_set_guardrails', 'team_backfill', 'team_connections', 'team_requests', 'team_request_answer', 'dumb_search', 'claude_mem_search', 'claude_mem_timeline', 'claude_mem_get_observations', 'mem_search', 'search', 'timeline', 'get_observations', 'get_summaries',
   'get_tool_uses', 'get_transcript_segment', 'reobserve_transcript', 'save_meta_observation', 'session_start_context', 'observation_search', 'observation_context',
-  'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards',
+  'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards', 'smart_outline',
   'open_memory_board', 'app_fetch_dashboard', 'app_add_memory', 'app_delete_memory', 'app_trigger_backup', 'app_check_update',
 ]);
 

@@ -80,7 +80,7 @@ function render() {
 }
 const note = () => {
   if (db.locked) return h('div.note', { role: 'status' }, 'Claude-Mem is locked with a token here, so this is an example. To open yours, add ?token= and your token to the address.');
-  if (db.state === 'example') return h('div.note.start', null, h('p', null, h('b', null, 'This is an example.'), ` ${db.about} Changes aren’t saved.`, db.canStart && ' Yours goes in a folder on this computer. Starting it also hides passwords in everything Claude-Mem saves.'),
+  if (db.state === 'example') return h('div.note.start', null, h('p', null, h('b', null, 'This is an example.'), ` ${db.about} Changes aren’t saved.`, db.canStart && [' Yours goes in a folder on this computer. Starting it also hides passwords in everything Claude-Mem saves. Want memory across devices too? ', h('a', { href: 'https://cmem.ai/cloud-sync', target: '_blank', rel: 'noopener noreferrer' }, 'Learn about Cloud Sync'), '.']),
     db.canStart && h('button.btn', { 'data-f': 'start', onclick: async e => { e.target.disabled = true; try { await d.begin(); begin(); } catch { e.target.disabled = false; toast('That didn’t work. Try again in a moment.'); } } }, 'Start mine'));
   if (db.exposed) return h('p.note', { role: 'status' }, 'Password hiding is off in Claude-Mem’s settings. Turn it on before any old mail is read.');
   if (db.broken.length) return h('p.note', { role: 'status' }, `${db.broken.join(' and ')} can’t be read, so nothing is saved over ${db.broken.length > 1 ? 'them' : 'it'}. Ask Claude to fix it.`);
@@ -268,7 +268,7 @@ function privacy() {
     ...db.menu.groups.map(g => h('section.sec', null, h('h2', null, g.title), g.note && h('p.lead', { style: 'margin:-6px 0 14px' }, g.note), h('div.vaults', null, g.parts.map(part)))),
     h('section.sec', null, h('h2', null, 'Where Claude can look'), switches(db.menu.places, p => c.places[p.name] === 'yes', p => { saved(d.choose({ places: { [p.name]: c.places[p.name] === 'yes' ? 'not now' : 'yes' } }), c.places[p.name] === 'yes' ? `Closed: ${p.name}` : `Claude can look in ${p.name}`); render(); })),
     h('section.sec', null, h('h2', null, 'How your stories look'), switches(pictureChoices(c.pictures), p => (c.pictures || 'shapes') === p.id, p => { saved(d.choose({ pictures: p.id }), p.name); render(); }, true), planNote(c.pictures), painter(c.pictures)),
-    h('p.lead.sec', null, 'These are rules Claude follows. They’re written in choices.md, beside me.md in your folder.')];
+    h('p.lead.sec', null, 'These are rules Claude follows. They’re written in choices.md, beside me.md in your folder. ', h('a', { href: 'https://cmem.ai/cloud-sync', target: '_blank', rel: 'noopener noreferrer' }, 'Cloud Sync'), ' is optional if you want memory across devices.')];
 }
 
 /* ---------- the first questions, answered in bulk ---------- */

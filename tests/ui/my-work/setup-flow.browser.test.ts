@@ -111,7 +111,7 @@ failOnCiWithoutChrome('CI requires Chrome for the setup flow touch-size, type-si
     expect(result.step, label).toBe(label === 'finish setup' ? 'finish-setup' : label.split(' ')[0]);
     expect(result.coarse, label).toBe(true);
     expect(result.barSteps, label).toBe(5);
-    expect(result.back, label).toBe(label === 'install' || label === 'checkout' ? 0 : 1);
+    expect(result.back, label).toBe(label === 'install' ? 0 : 1);
     expect(result.navy.length, label).toBeLessThanOrEqual(1);
     expect(result.short, label).toEqual([]);
     expect(result.small, label).toEqual([]);

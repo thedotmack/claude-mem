@@ -1,4 +1,11 @@
 export const setupKo: Record<string, string> = {
+  "Card required. $0 today, then $12/month after 30 days. Cancel anytime.": "카드 등록이 필요합니다. 오늘 $0, 30일 후 월 $12입니다. 언제든지 취소할 수 있습니다.",
+  "Use this device code on the device approval screen after signing in — not the sign-in code from your email.": "로그인 후 기기 승인 화면에 이 기기 코드를 입력하세요 — 이메일로 받은 로그인 코드가 아닙니다.",
+  "cmem.ai asks for this device code on the device approval screen after checkout — not the sign-in code from your email.": "cmem.ai는 결제 후 기기 승인 화면에서 이 기기 코드를 요청합니다 — 이메일로 받은 로그인 코드가 아닙니다.",
+  "Copy setup link": "설정 링크 복사",
+  "No new tab? Use Open Cloud Sync setup or copy the setup link.": "새 탭이 열리지 않나요? ‘Cloud Sync 설정 열기’를 사용하거나 설정 링크를 복사하세요.",
+  "Link this install ID to my cmem.ai Cloud Sync account": "이 설치 ID를 내 cmem.ai Cloud Sync 계정에 연결",
+  "Optional. Helps us connect setup and Cloud Sync reliability metrics. No prompts, code, or memory content are shared.": "선택 사항입니다. 설정 및 Cloud Sync 안정성 지표를 연결하는 데 도움이 됩니다. 프롬프트, 코드 또는 메모리 내용은 공유되지 않습니다.",
   "Keep this page open while you start your trial.": "체험을 시작하는 동안 이 페이지를 열어 두세요.",
   "This starts the trial only. Reopen the installer to connect this computer.": "체험만 시작됩니다. 이 컴퓨터를 연결하려면 설치 프로그램을 다시 여세요.",
   "No new tab? Select Reopen Cloud Sync setup to continue with this computer.": "새 탭이 열리지 않나요? 이 컴퓨터에서 계속하려면 ‘Cloud Sync 설정 다시 열기’를 선택하세요.",
