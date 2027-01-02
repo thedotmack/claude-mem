@@ -735,6 +735,22 @@ describe('observer endpoint resolution from the current session provider', () =>
     expect(provider.resolveSummaryModel(config, settings)).toBe('endpoint-model-b');
   });
 
+  it('a summary-tier model refused in a 200 body names the tier setting', async () => {
+    baseEnv();
+    const config = resolvedConfig({} as ActiveSession);
+    const refusal = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      error: { code: 410, message: 'The model `small-id` has been retired' },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    try {
+      const err = await (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown): Promise<unknown>;
+      }).query([{ role: 'user', content: 'summarize' }], { ...config, model: 'small-id', summaryTurn: true }).catch((error: unknown) => error);
+      expect(err).toMatchObject({ code: OWN_MODEL_NOT_SERVED_CODE, action: expect.stringContaining('CLAUDE_MEM_TIER_SUMMARY_MODEL') });
+    } finally {
+      refusal.mockRestore();
+    }
+  });
+
   it('session-provider-explicit-setting-match: the translated id equal to the setting keeps the early return', () => {
     baseEnv();
     process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'endpoint-model-b';

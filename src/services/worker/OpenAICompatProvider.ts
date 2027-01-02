@@ -2112,6 +2112,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
           endpointLabel: label,
           hostChosenModel: hostChosenModelOfRequest(config),
           sessionEndpointProvider: config.sessionEndpointProvider,
+          summaryTurn: config.summaryTurn,
         });
         if (failure.paidSendOutcome === 'output_failure') {
           requestLabel?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || config.model);
@@ -2198,6 +2199,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
               endpointLabel: label,
               hostChosenModel: hostChosenModelOfRequest(config),
               sessionEndpointProvider: config.sessionEndpointProvider,
+              summaryTurn: config.summaryTurn,
             });
             if (failure.paidSendOutcome === 'output_failure') {
               requestLabel?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || config.model);
