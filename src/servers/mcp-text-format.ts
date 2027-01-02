@@ -160,8 +160,10 @@ function identity(row: Record<string, unknown>): string {
   const via = typeof platform === 'string' && platform.trim() ? ` [via ${line(platform.trim(), '', 100)}]` : '';
   // Branch-scoped memory: the branch the work was learned on, when it was stamped.
   const branch = typeof row.branch === 'string' && row.branch.trim() ? ` [branch ${line(row.branch.trim(), '', 100)}]` : '';
+  // A server row names its folder in metadata; its projectId is an opaque id that every folder on the server shares.
+  const project = row.project ?? (record(row.metadata).project || row.projectId);
   return `#${line(row.id, '?', 100)} — ${line(row.title ?? record(row.metadata).title, 'Memory', 180)}`
-    + (row.project || row.projectId ? ` (${line(row.project ?? row.projectId, '', 100)})` : '')
+    + (project ? ` (${line(project, '', 100)})` : '')
     + via + branch;
 }
 function recordedAt(row: Record<string, unknown>): string {
@@ -179,7 +181,7 @@ function memoryDetails(payload: unknown): string {
     const row = record(value);
     const projected = projectMemoryContent(row.content ?? row);
     const labels = observationProvenanceDetails(row.provenance).map(([label, value]) => `${label} ${line(value, '', 100)}`);
-    const meta = [line(row.type, '', 40), recordedAt(row), ...labels].filter(Boolean).join(' · ');
+    const meta = [line(row.type ?? row.kind, '', 40), recordedAt(row), ...labels].filter(Boolean).join(' · ');
     const refs = rows(row, 'tool_use_refs');
     const calls = refs.slice(0, MCP_TOOL_CALLS_SHOWN).map(record)
       .filter(ref => typeof ref.id === 'number' && Number.isSafeInteger(ref.id) && ref.id > 0)
