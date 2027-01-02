@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import path from 'path';
-import { formatTime, compactTime } from '../../shared/timeline-formatting.js';
+import { formatLocalIsoDay, formatTime, compactTime } from '../../shared/timeline-formatting.js';
 import { epochMs } from '../../shared/epoch-ms.js';
 import { ModeManager } from '../domain/ModeManager.js';
 import { fencedLine, sanitizeUntrustedText, stripUnsafeChars, truncateCodePoints } from './grok-bot-untrusted-text.mjs';
@@ -107,7 +107,11 @@ export function indexFactLine(
   maxChars: number,
   tier: GrokBotIndexTier,
 ): string {
-  const time = compactTime(formatTime(epochMs(obs.created_at_epoch)));
+  const epoch = epochMs(obs.created_at_epoch);
+  // The lead date is the day this index was written: the host ranks facts by it.
+  // A row from another day says which, or old work reads as done today.
+  const day = formatLocalIsoDay(epoch);
+  const time = `${day === date ? '' : `${day} `}${compactTime(formatTime(epoch))}`;
   return fencedLine(`${factLead(date, tier)}${obs.id} `, `${time} ${typeIcon(obs.type)} ${obs.title || 'Untitled'}`, maxChars);
 }
 
@@ -154,7 +158,7 @@ export function formatIndexFactLines(
   },
 ): string[] {
   const now = options.now ?? new Date();
-  const date = now.toISOString().slice(0, 10);
+  const date = formatLocalIsoDay(now.getTime());
   const tier = options.tier ?? 'episode';
   const maxLineChars = Math.min(options.maxLineChars ?? DEFAULT_INDEX_LINE_CHARS, HOST_MAX_FACT_CHARS - 20);
   const headerMax = Math.min(HOST_MAX_FACT_CHARS - 20, Math.max(maxLineChars, 460));
