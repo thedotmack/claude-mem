@@ -158,6 +158,14 @@ services:
       # a query only matches vectors from the model it was embedded with.
       CLAUDE_MEM_SERVER_VECTOR_SEARCH: ${CLAUDE_MEM_SERVER_VECTOR_SEARCH:-auto}
       CLAUDE_MEM_EMBEDDING_MODEL: ${CLAUDE_MEM_EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      # Optional settings from docs/public/hosted-server.mdx. A key with no value
+      # is passed on from the shell or .env, and left unset when neither has it.
+      CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS:
+      CLAUDE_MEM_PUBLIC_URL:
+      CLAUDE_MEM_RATE_LIMIT_PER_MIN:
+      CLAUDE_MEM_MONTHLY_REQUEST_CAP:
+      CLAUDE_MEM_MONTHLY_TOKEN_CAP:
+      CLAUDE_MEM_USAGE_METERING:
     ports:
       - "37877:37877"
     volumes:
@@ -212,6 +220,24 @@ services:
       # Search by meaning; the same as the server's (see the server service above).
       CLAUDE_MEM_SERVER_VECTOR_SEARCH: ${CLAUDE_MEM_SERVER_VECTOR_SEARCH:-auto}
       CLAUDE_MEM_EMBEDDING_MODEL: ${CLAUDE_MEM_EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      # Optional settings, passed on as in the server service above. The worker
+      # records the tokens that CLAUDE_MEM_MONTHLY_TOKEN_CAP counts.
+      CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS:
+      CLAUDE_MEM_MONTHLY_TOKEN_CAP:
+      CLAUDE_MEM_USAGE_METERING:
+      CLAUDE_MEM_SERVER_GENERATION_CONCURRENCY:
+      CLAUDE_MEM_SERVER_MODEL:
+      CLAUDE_MEM_ANTHROPIC_BASE_URL:
+      CLAUDE_MEM_ANTHROPIC_CUSTOM_HEADERS:
+      OPENAI_COMPAT_API_KEY:
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY:
+      CLAUDE_MEM_OPENAI_COMPAT_PRESET:
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL:
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL:
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING:
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT:
+      CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY:
+      CLAUDE_MEM_CUSTOM_PROVIDER_MODULE:
     volumes:
       - claude-mem-data:/data/claude-mem
       # #2558 — credentials-file mount (see server service above). Keeps
