@@ -31,6 +31,26 @@ describe('write triage protection', () => {
     }
   });
 
+  it('checks the command kubectl exec and debug run inside the container', () => {
+    for (const command of [
+      'kubectl exec web -- rm -rf /var/cache',
+      'kubectl exec -n prod web -- truncate -s 0 /var/log/app.log',
+      'kubectl debug web -it -- touch /tmp/flag',
+      'kubectl apply -f app.yaml',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'kubectl exec web -- ls /var/log',
+      'kubectl exec web -- cat /etc/hostname',
+      'kubectl debug web -it -- cat /var/log/app.log',
+      'kubectl exec web ls',
+      'kubectl logs web',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },
