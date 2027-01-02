@@ -490,8 +490,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (assignment_statement
   (variable_list . name: [(identifier) (dot_index_expression) (bracket_index_expression)] @name .)
   (expression_list . value: (function_definition parameters: (_) @sig_end) .)) @const_func
-(table_constructor (field name: (identifier) @name value: (function_definition parameters: (_) @sig_end)) @const_func) @lua_owner
-(table_constructor (field name: (identifier) @lua_table_name value: (table_constructor) @lua_table)) @lua_owner
+(table_constructor (field name: [(identifier) (string) (number) (dot_index_expression)] @name value: (function_definition parameters: (_) @sig_end)) @const_func) @lua_owner
+(table_constructor (field name: [(identifier) (string)] @lua_table_name value: (table_constructor) @lua_table)) @lua_owner
 (assignment_statement
   (variable_list . name: [(identifier) (dot_index_expression) (bracket_index_expression)] @lua_table_name .)
   (expression_list . value: (table_constructor) @lua_table .))
@@ -1519,10 +1519,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const anonymousClasses = new Set<CodeSymbol>();
   // `local M = { open = function() end }` defines `M.open`, as `function M.open()` does.
   const luaTables = new Map<string, { name: string; owner?: RawCapture }>();
+  // `["textDocument/hover"] = function` keeps its brackets, as in `handlers["textDocument/hover"]`.
+  const luaKey = (key: RawCapture): string => Buffer.from(lines[key.startRow]).subarray(0, key.startCol).toString().trimEnd().endsWith("[")
+    ? `[${captureText(lines, key)}]` : captureText(lines, key);
   for (const { captures } of matches) {
     const table = captures.find(c => c.tag === "lua_table");
     const tableName = captures.find(c => c.tag === "lua_table_name");
-    if (table && tableName) luaTables.set(captureKey(table), { name: captureText(lines, tableName), owner: captures.find(c => c.tag === "lua_owner") });
+    if (table && tableName) luaTables.set(captureKey(table), { name: luaKey(tableName), owner: captures.find(c => c.tag === "lua_owner") });
   }
   const unwrapInitializer = (capture: RawCapture): RawCapture => {
     for (let wrapped = initializerWrappers.get(captureKey(capture)); wrapped; wrapped = initializerWrappers.get(captureKey(capture))) capture = wrapped;
@@ -1588,9 +1591,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // backtick, so names come from the source range. A zero-width MISSING node
     // from error recovery leaves nothing to read and stays `anonymous`.
     let name = (nameCapture && captureText(lines, nameCapture)) || "anonymous";
+    if (language === "lua" && nameCapture) name = luaKey(nameCapture);
     for (let table = match.captures.find(c => c.tag === "lua_owner"); table;) {
       const named = luaTables.get(captureKey(table));
-      if (named) name = `${named.name}.${name}`;
+      if (named) name = `${named.name}${name.startsWith("[") ? "" : "."}${name}`;
       table = named?.owner;
     }
     if (accessorKeyword) name = `${accessorKeyword} ${name}`;

@@ -18,6 +18,25 @@ test('functions in a Lua table are part of the outline', () => {
   expect(unfoldSymbol(source, 'plugin.lua', 'setup')).toContain('return opts end');
 }, 120000);
 
+test('functions under a bracketed key are listed with that key', () => {
+  const source = [
+    'local handlers = {',
+    '  ["textDocument/hover"] = function(err) return err end,',
+    '  [1] = function() end,',
+    '  [vim.ESC] = function() end,',
+    '  ["my lsp"] = { stop = function() return "stopped" end },',
+    '  [name()] = function() end,',
+    '}',
+    'handlers["late"] = function() end',
+    'return { ["<leader>q"] = function() vim.cmd("q") end }',
+  ].join('\n');
+  expect(parseFile(source, 'lsp.lua').symbols.map(symbol => symbol.name)).toEqual([
+    'handlers["textDocument/hover"]', 'handlers[1]', 'handlers[vim.ESC]', 'handlers["my lsp"].stop', 'handlers["late"]', '["<leader>q"]',
+  ]);
+  expect(unfoldSymbol(source, 'lsp.lua', 'handlers["textDocument/hover"]')).toContain('return err');
+  expect(unfoldSymbol(source, 'lsp.lua', 'stop')).toContain('"stopped"');
+}, 120000);
+
 test('functions with one name in several Lua tables stay apart', () => {
   const source = [
     'local A = { open = function() return 1 end }',
