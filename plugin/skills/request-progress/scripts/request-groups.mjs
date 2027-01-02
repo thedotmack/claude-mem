@@ -1561,6 +1561,8 @@ var init_SettingsDefaultsManager = __esm({
         // Claude Code mod (src/mods/endless-mode, in plugin/hooks/hooks-module.js): after a turn, tool calls that have an observation leave the conversation and the observations' timeline rows stand in their place. Off unless set to 'true'. The Wire Gateway's Endless Mode is CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE
         CLAUDE_MEM_FILE_READ_GATE_ENABLED: "true",
         // 'false' = never block a full-file Read; the file's observation timeline is still added as context
+        CLAUDE_MEM_PRE_TOOL_GUARD: "false",
+        CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS: "300",
         CLAUDE_MEM_LINE_ANCHORS_ENABLED: "false",
         // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
         CLAUDE_MEM_PI_TOOL_HINT_ENABLED: "false",
@@ -1568,6 +1570,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: "false",
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
+        CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: "false",
+        // Opt-in: keep project root AGENTS.md updated from saved memories; off unless 'true'
         CLAUDE_MEM_TRANSCRIPTS_ENABLED: "true",
         CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join7(homedir5(), ".claude-mem", "transcript-watch.json"),
         CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: "false",
@@ -1622,7 +1626,11 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: "narrative",
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
         CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: "",
-        // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY)
+        // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY); 'decision' = the same with CLAUDE_MEM_DECISION_PROVIDER, or name a provider
+        CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE: "0",
+        // Decision retrieval leaves out memories scored below this (0-1)
+        CLAUDE_MEM_SEARCH_RERANK_ENABLED: "false",
+        // Rerank /api/search results with an HTTP reranker or the decision model
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
         CLAUDE_MEM_RULES_INJECT_MODE: "file",
@@ -1656,8 +1664,8 @@ var init_SettingsDefaultsManager = __esm({
         // restart: empty is half the machine's threads, 0 is every thread.
         CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: "",
         // Embedding model the server's search by meaning uses: a key of
-        // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-        // their vector widths. 'all-MiniLM-L6-v2' is the English default
+        // EMBEDDING_MODELS in src/services/vector/models.ts that is not workerOnly.
+        // The table also lists their vector widths. 'all-MiniLM-L6-v2' is the English default
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
@@ -1667,6 +1675,10 @@ var init_SettingsDefaultsManager = __esm({
         // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
         CLAUDE_MEM_EMBEDDING_MAX_THREADS: "",
         // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
+        CLAUDE_MEM_WORKER_EMBEDDING_MODEL: "",
+        // Local worker's search model, a key of EMBEDDING_MODELS: '' = granite-embedding-97m-multilingual-r2. A change re-indexes everything, then deletes the old local vectors. Restart after changing it.
+        CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: "",
+        // Local worker's vector width: '' = full. Only widths in the model's matryoshkaDims (embeddinggemma-2: 128, 256, 512). Re-indexes like a model change.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
@@ -1723,6 +1735,10 @@ var init_SettingsDefaultsManager = __esm({
         // A silent worker whose liveness heartbeat is younger than this is slow, not dead (10000-3600000).
         CLAUDE_MEM_LOCAL_API_TOKEN: "",
         // Local API token. Empty = off. See the declaration above.
+        CLAUDE_MEM_LOCAL_MIRROR_ENABLED: "false",
+        // Opt-in: the server runtime's events also go to the local worker, which spends its own observer tokens on them; off unless 'true'
+        CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED: "false",
+        // Set 'true' in settings.json to hide the Antigravity App MCP memory board panel while keeping hooks and MCP search active
         CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: "",
         // The one remote worker that may receive it. Empty = loopback only.
         // claude-mem sign-in funnel state: all empty until the installer's
@@ -1777,6 +1793,21 @@ var init_SettingsDefaultsManager = __esm({
         // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
         CLAUDE_MEM_DREX_BASE_URL: "",
         // Empty = https://console.nace.ai/v1
+        CLAUDE_MEM_DECISION_PROVIDER: "",
+        // drex, jev, gemini, openai-logprobs (alias local)
+        CLAUDE_MEM_DECISION_API_KEY: "",
+        // Sent only to the provider named above
+        CLAUDE_MEM_DECISION_MODEL: "",
+        CLAUDE_MEM_DECISION_BASE_URL: "",
+        // Empty = the provider's own endpoint; openai-logprobs needs one
+        CLAUDE_MEM_DECISION_TIMEOUT_MS: "5000",
+        CLAUDE_MEM_SANITIZE_PAYLOADS: "true",
+        CLAUDE_MEM_WRITE_TRIAGE_RULES: "false",
+        CLAUDE_MEM_WRITE_TRIAGE_MODEL: "false",
+        CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD: "0.4",
+        CLAUDE_MEM_MEMORY_SUPERSEDE: "false",
+        CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD: "0.75",
+        CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES: "5",
         CLAUDE_MEM_WORK_VIEW_AGENT: "",
         // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
         CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: "",
@@ -2377,7 +2408,7 @@ function redactSensitive(input2, config2) {
     return `<redacted type='${name}'/>`;
   };
   let redacted = input2;
-  const coloredSpans = collectColoredSpans(input2, patterns);
+  const coloredSpans = collectColoredSpans(input2, (text6) => collectSpans(text6, patterns));
   if (oversize) {
     redacted = replaceSpans(input2, [...collectOversizeSpans(input2, patterns), ...coloredSpans], marker);
   } else {
@@ -2395,7 +2426,7 @@ function redactSensitive(input2, config2) {
   }
   return { redacted, counts, oversize };
 }
-function collectColoredSpans(input2, patterns) {
+function collectColoredSpans(input2, find) {
   const separated = input2.replace(COLOR_CODE, (code) => "<".repeat(code.length));
   if (separated === input2) return [];
   let visible = "";
@@ -2411,8 +2442,8 @@ function collectColoredSpans(input2, patterns) {
   }
   keepUntil(input2.length);
   return [
-    ...collectSpans(separated, patterns),
-    ...collectSpans(visible, patterns).map((span) => ({ ...span, start: positions[span.start], end: positions[span.end - 1] + 1 }))
+    ...find(separated),
+    ...find(visible).map((span) => ({ ...span, start: positions[span.start], end: positions[span.end - 1] + 1 }))
   ];
 }
 function collectSpans(input2, patterns) {
@@ -2445,7 +2476,7 @@ function collectOversizeSpans(input2, patterns) {
 }
 function findPemSpans(input2, priority) {
   const spans = [];
-  const label = "(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----";
+  const label = "(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED (?:SIGSTORE |COSIGN )?)?PRIVATE KEY(?: BLOCK)?-----";
   const header = new RegExp(`-----BEGIN ${label}`, "g");
   const footer = new RegExp(`-----END ${label}`, "g");
   for (let begin = header.exec(input2); begin; begin = header.exec(input2)) {
@@ -2560,7 +2591,7 @@ function getRedactionConfig(settingsPath = USER_SETTINGS_PATH) {
 }
 function genericMarkerForKeyedValue(key, value, config2) {
   if (!config2.genericEnabled) return null;
-  const name = GENERIC_PASSWORD_KEY.test(key) ? "generic_password" : GENERIC_TOKEN_KEY.test(key) ? "generic_token" : null;
+  const name = GENERIC_PASSWORD_KEY.test(key) ? "generic_password" : GENERIC_TOKEN_KEY.test(key) || GENERIC_CAMEL_TOKEN_KEY.test(key) ? "generic_token" : null;
   if (!name) return null;
   if (config2.disabledBuiltinPatterns?.includes(name)) return null;
   if (!WHOLE_GENERIC_VALUE.test(value) || !/[A-Za-z]/.test(value)) return null;
@@ -2611,7 +2642,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, COLOR_CODE, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, CAMEL_TOKEN_KEY, GENERIC_CAMEL_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, COLOR_CODE, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, GENERIC_CAMEL_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, PATTERNS_WITH_OWN_RULE, SERVICE_TOKEN_PATTERNS, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, CUT_PRIVATE_KEY, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2630,12 +2661,18 @@ var init_redaction = __esm({
     LINE_START = String.raw`(?:^|\n|\\n|${STRING_EDGE})[ \t]{0,8}(?:-[ \t]{1,8})?`;
     LINE_END = String.raw`(?:${ESCAPED_QUOTE})?[ \t]{0,8}(?:$|\r?\n|\\{1,3}[rn]|#|${STRING_EDGE})`;
     GENERIC_TOKEN_REGEX = new RegExp([
-      `${keyedLookbehind(String.raw`\b\w*_${BARE_TOKEN_KEY}`)}${GENERIC_VALUE}`,
+      `${keyedLookbehind(String.raw`\b\w*_(?:${BARE_TOKEN_KEY}|apikey)`)}${GENERIC_VALUE}`,
       `(?<=${ESCAPED_QUOTE}${BARE_TOKEN_KEY}${ESCAPED_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${ESCAPED_QUOTE})${GENERIC_VALUE}`,
+      `${keyedLookbehind(String.raw`\bxi?-api-key`)}${GENERIC_VALUE}`,
       `(?<=${ASSIGNMENT_START}${BARE_TOKEN_KEY}=${OPTIONAL_QUOTE})${GENERIC_VALUE}(?!\\(|${GENERIC_VALUE_CLASS})`,
       String.raw`(?<=--(?:[a-z0-9]+[-_])*(?:token|secret|api[-_]key)(?:=|[ \t]{1,8})${OPTIONAL_QUOTE})${GENERIC_VALUE}`,
       `(?<=${LINE_START}${BARE_TOKEN_KEY}:[ \\t]{1,8}${OPTIONAL_QUOTE})${GENERIC_VALUE}(?=${LINE_END})`
     ].join("|"), "gi");
+    CAMEL_TOKEN_KEY = String.raw`(?<![A-Za-z0-9_])(?:[A-Za-z][A-Za-z0-9]{0,40}(?:Token|Secret|A(?:pi|PI)Key)|api[Kk]ey)`;
+    GENERIC_CAMEL_TOKEN_REGEX = new RegExp([
+      `(?<=${CAMEL_TOKEN_KEY}${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}${ESCAPED_QUOTE})${GENERIC_VALUE}(?=${ESCAPED_QUOTE})`,
+      `(?<=${ASSIGNMENT_START}${CAMEL_TOKEN_KEY}=${OPTIONAL_QUOTE})${GENERIC_VALUE}(?!\\(|${GENERIC_VALUE_CLASS})`
+    ].join("|"), "g");
     ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
     COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
     COOKIE_NAME_CHAR = String.raw`[^\s=:;,/"'\`\\<>(){}]`;
@@ -2674,7 +2711,7 @@ var init_redaction = __esm({
     PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
     PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
     PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
-    PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
+    PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]?key/i;
     PREFILTER_AUTHORIZATION = /authorization/i;
     PREFILTER_BEARER = /bearer/i;
     PREFILTER_BASIC = /basic/i;
@@ -2685,10 +2722,13 @@ var init_redaction = __esm({
       url_credentials: (t) => t.includes("://") && t.includes("@"),
       aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
       aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+      aws_bedrock_key: (t) => t.includes("ABSK") || t.includes("bedrock-api-key-"),
       posthog_key: (t) => t.includes("phx_"),
       aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
       azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
+      azure_sas_signature: (t) => t.includes("sig="),
       readme_key: (t) => t.includes("rdme_"),
+      azure_client_secret: (t) => t.includes("Q~"),
       github_pat: (t) => t.includes("_") && PREFILTER_GITHUB_PAT.test(t),
       openai_key: (t) => t.includes("sk-"),
       resend_key: (t) => PREFILTER_RESEND.test(t),
@@ -2716,12 +2756,15 @@ var init_redaction = __esm({
       planetscale_token: (t) => t.includes("pscale_"),
       contentful_token: (t) => t.includes("CFPAT-"),
       npm_token: (t) => t.includes("npm_"),
+      npmrc_auth_token: (t) => t.includes(":_authToken"),
       docker_pat: (t) => t.includes("dckr_"),
+      npmrc_password: (t) => t.includes("_password") || t.includes("_auth"),
       onepassword_token: (t) => t.includes("ops_eyJ") || t.includes("A3-"),
       linear_key: (t) => t.includes("lin_api_"),
       notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
       buildkite_token: (t) => t.includes("bkua_"),
       sendgrid_key: (t) => t.includes("SG."),
+      docker_config_auth: (t) => t.includes("auth"),
       brevo_key: (t) => t.includes("sib-"),
       age_secret_key: (t) => t.includes("AGE-SECRET-KEY-1"),
       digitalocean_token: (t) => t.includes("_v1_"),
@@ -2729,10 +2772,14 @@ var init_redaction = __esm({
       circleci_token: (t) => t.includes("CCIPAT_"),
       pypi_token: (t) => t.includes("pypi-AgE"),
       rubygems_key: (t) => t.includes("rubygems_"),
+      crates_io_token: (t) => t.includes("cio"),
+      nuget_key: (t) => t.includes("oy2"),
       frameio_token: (t) => t.includes("fio-u-"),
       databricks_token: (t) => t.includes("dapi"),
+      openshift_token: (t) => t.includes("sha256~"),
       clojars_token: (t) => t.includes("CLOJARS_"),
       vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
+      private_key_base64: (t) => t.includes("LS0tLS1CRUdJTi"),
       terraform_cloud_token: (t) => t.includes(".atlasv1."),
       nvidia_nim_key: (t) => t.includes("nvapi-"),
       runcrate_key: (t) => t.includes("rc_live_"),
@@ -2745,6 +2792,11 @@ var init_redaction = __esm({
       groq_key: (t) => t.includes("gsk_"),
       xai_key: (t) => t.includes("xai-"),
       perplexity_key: (t) => t.includes("pplx-"),
+      together_key: (t) => t.includes("tgp_v1_"),
+      jina_key: (t) => t.includes("jina_"),
+      cursor_key: (t) => t.includes("key_"),
+      voyage_key: (t) => t.includes("pa-"),
+      wandb_key: (t) => t.includes("wandb_v1_"),
       neon_api_key: (t) => t.includes("napi_"),
       supabase_token: (t) => t.includes("sbp_") || t.includes("sb_secret_"),
       sentry_token: (t) => t.includes("sntry"),
@@ -2752,6 +2804,10 @@ var init_redaction = __esm({
       postman_key: (t) => t.includes("PMAK-"),
       sonar_token: (t) => t.includes("sqa_") || t.includes("sqp_") || t.includes("squ_") || t.includes("sqco_"),
       new_relic_key: (t) => t.includes("NRAK-"),
+      dynatrace_token: (t) => t.includes("dt0"),
+      harness_token: (t) => t.includes("pat."),
+      easypost_key: (t) => t.includes("EZAK") || t.includes("EZTK"),
+      flutterwave_key: (t) => t.includes("FLWSECK"),
       figma_token: (t) => t.includes("figd_"),
       scalingo_token: (t) => t.includes("tk-us-"),
       airtable_token: (t) => t.includes("pat"),
@@ -2761,7 +2817,19 @@ var init_redaction = __esm({
       heroku_key: (t) => t.includes("HRKU-AA"),
       prefect_key: (t) => t.includes("pnu_"),
       atlassian_token: (t) => t.includes("ATATT3"),
+      bitbucket_token: (t) => t.includes("ATCTT3") || t.includes("ATBB"),
+      elevenlabs_key: (t) => t.includes("sk_"),
+      fireworks_key: (t) => t.includes("fw_"),
+      tavily_key: (t) => t.includes("tvly-"),
+      firecrawl_key: (t) => t.includes("fc-"),
+      hubspot_token: (t) => t.includes("pat-"),
+      vercel_blob_token: (t) => t.includes("vercel_blob_rw_"),
+      dropbox_token: (t) => t.includes("sl."),
+      typeform_token: (t) => t.includes("tfp_"),
+      jfrog_token: (t) => t.includes("AKCp") || t.includes("cmVmdGtu"),
+      mailchimp_key: (t) => t.includes("-us"),
       slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
+      chat_webhook: (t) => /hooks\.zapier\.com|feishu\.cn|larksuite\.com|chat\.googleapis\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com/i.test(t),
       discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
       claude_mem_key: (t) => t.includes("cmem_") || t.includes("cm_pro_"),
       generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
@@ -2808,6 +2876,10 @@ var init_redaction = __esm({
       // export-credentials` JSON, which prints it beside the ASIA key ID and the
       // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
       { name: "aws_secret_key", regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
+      // Amazon Bedrock API keys: long-term ones (`ABSK` + base64) and short-term ones
+      // (`bedrock-api-key-` + a base64 presigned URL for bedrock.amazonaws.com), the
+      // formats in Gitleaks, which AWS_BEARER_TOKEN_BEDROCK lines print.
+      { name: "aws_bedrock_key", regex: /\b(?:ABSK[A-Za-z0-9+\/]{109,269}={0,2}|bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29t[A-Za-z0-9+\/=_-]*)(?![\w+\/=-])/g },
       // PostHog personal API keys (`phx_` + 43-48 characters, the format TruffleHog's
       // posthog detector matches), which POSTHOG_PERSONAL_API_KEY / POSTHOG_CLI_API_KEY
       // lines, `personalApiKey` SDK options and `Authorization: Bearer` headers print.
@@ -2825,11 +2897,25 @@ var init_redaction = __esm({
       // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
       // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
       { name: "azure_connection_key", regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, "gi") },
+      // The signature of an Azure shared access signature (SAS): `sig=` in a Blob,
+      // Queue, Service Bus or Logic Apps URL is a base64 HMAC-SHA256, usually
+      // percent-encoded, and anyone holding the URL can use it. The rest of the URL
+      // stays readable (https://learn.microsoft.com/azure/storage/common/storage-sas-overview).
+      // A Logic Apps or Power Automate trigger URL (what a Teams workflow webhook is)
+      // signs with `sv=1.0&sig=` and unpadded base64url.
+      { name: "azure_sas_signature", regex: /(?<=(?:[?&;]|\\{1,3}u0026|[ \"']|^)sig=)(?:[A-Za-z0-9+\/]|%2[BbFf]){43}(?:=|%3[Dd])|(?<=(?:[?&]|\\{1,3}u0026|&amp;)sv=1\.0(?:&|\\{1,3}u0026|&amp;)sig=)[A-Za-z0-9_-]{43}(?![\w-])/g },
       // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
       // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
       // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
       { name: "readme_key", regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
-      { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
+      // Microsoft Entra ID (Azure AD) client secrets: three characters, a digit, `Q~`
+      // and 31-34 more, the format in Gitleaks, which AZURE_CLIENT_SECRET lines and
+      // `az ad sp create-for-rbac` print.
+      { name: "azure_client_secret", regex: /(?:(?<=\\[nrt])|(?<![\w~.-]))[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.-]{31,34}(?![\w~.-])/g },
+      // GitHub tokens. A GitHub App refresh token (`ghr_`) has 76 characters after
+      // its prefix in GitHub's documentation, the others 36, so the length is a
+      // minimum: with exactly 36 the longer token was stored verbatim.
+      { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36,255}\b|\bghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
       // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
       // class that includes `-`. A closing `\b` after a `-` needs a word character
       // to follow, so a Google key ending in `-` was not redacted at all and the
@@ -2861,11 +2947,12 @@ var init_redaction = __esm({
       // `Client(api_key=…)` calls and `x-api-key` headers print.
       { name: "langsmith_key", regex: /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?!\w)/g },
       // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
-      // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
+      // PKCS#8 key as `ENCRYPTED PRIVATE KEY`, a cosign key as `ENCRYPTED SIGSTORE
+      // PRIVATE KEY` (`COSIGN` before v2). Output cut before the END line (`head
       // -5 key.pem`, a tool's own limit) still holds key material, so without an END
       // line the header lines and the full base64 lines after BEGIN go, plus a last line
       // cut short at the end of the text. Each part is a whole line, so later text stays.
-      { name: "private_key_pem", regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g },
+      { name: "private_key_pem", regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED (?:SIGSTORE |COSIGN )?)?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED (?:SIGSTORE |COSIGN )?)?PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g },
       // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
       // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
       { name: "stripe_key", regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
@@ -2934,7 +3021,15 @@ var init_redaction = __esm({
       // commands, SDK `accessToken` options and `Authorization: Bearer` headers print.
       { name: "contentful_token", regex: /\bCFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g },
       { name: "npm_token", regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
+      // The token of a registry line in .npmrc (`//registry.example.com/:_authToken=…`).
+      // Tokens npm issued before `npm_` and those of private registries (Verdaccio,
+      // Nexus, Azure Artifacts) have no prefix. A `${NPM_TOKEN}` reference stays.
+      { name: "npmrc_auth_token", regex: /(?<=:_authToken\s{0,8}=\s{0,8}(?:\\{0,3}[\"'])?)[A-Za-z0-9_.+\/=-]{16,}/g },
       { name: "docker_pat", regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
+      // The other two logins an .npmrc holds (Artifactory, Nexus, Azure Artifacts):
+      // `_password=` is the password in base64, `_auth=` is `user:password` in base64.
+      // A digit, `=` or length tells it from a code line such as `_auth = undefined`.
+      { name: "npmrc_password", regex: /(?<=(?:^|\\[nr]|\/:)_(?:password|auth)\s{0,8}=\s{0,8}(?:\\{0,3}["\'])?)(?=[A-Za-z0-9+\/]*[0-9=]|[A-Za-z+\/]{24})[A-Za-z0-9+\/]{8,}={0,2}(?=\s*(?:\\|["\']|$))/gm },
       // 1Password service account tokens (`ops_` + base64 JSON, so `ops_eyJ…`) and
       // account Secret Keys (`A3-…`), per Gitleaks `1password-service-account-token`
       // and `1password-secret-key`, which OP_SERVICE_ACCOUNT_TOKEN lines and
@@ -2966,6 +3061,10 @@ var init_redaction = __esm({
       // `shpca_`, `shppa_`, `shpss_` + 32 hex): what `doctl`, the Shopify CLI and
       // `.env` dumps print.
       { name: "sendgrid_key", regex: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g },
+      // Registry logins in `~/.docker/config.json`: `"auth"` holds `user:password` in
+      // base64. That has a digit or `=`, or is long; a word such as
+      // `"auth": "serviceAccount"` does not.
+      { name: "docker_config_auth", regex: /(?<=\\{0,3}"auth\\{0,3}"\s{0,8}:\s{0,8}\\{0,3}")(?=[A-Za-z0-9+\/]*[0-9=]|[A-Za-z+\/]{24})[A-Za-z0-9+\/]{12,}={0,2}(?=\\{0,3}")/g },
       { name: "digitalocean_token", regex: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
       { name: "shopify_token", regex: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
       // CircleCI personal API tokens (`CCIPAT_` + 22 characters + `_` + 40 hex, the
@@ -2980,6 +3079,12 @@ var init_redaction = __esm({
       // RubyGems API keys (`rubygems_` + 48 hex, as rubygems.org generates them),
       // which GEM_HOST_API_KEY lines and `~/.gem/credentials` dumps print.
       { name: "rubygems_key", regex: /\brubygems_[a-f0-9]{48}(?!\w)/g },
+      // crates.io API tokens (`cio` + 32, from the crates.io source), which `cargo login`
+      // and `~/.cargo/credentials.toml` hold. The digit keeps out long words.
+      { name: "crates_io_token", regex: /\bcio(?=[A-Za-z]{0,31}\d)[A-Za-z0-9]{32}(?!\w)/g },
+      // NuGet API keys (`oy2` + 43, the format in Nosey Parker), which `dotnet nuget
+      // push --api-key …` prints.
+      { name: "nuget_key", regex: /\boy2[a-z0-9]{43}(?!\w)/g },
       // Frame.io developer tokens (`fio-u-` + 64 characters, the shape in Gitleaks
       // `frameio-api-token` and TruffleHog's `frameio` detector), which
       // FRAMEIO_TOKEN lines and `Authorization: Bearer` headers print.
@@ -2991,11 +3096,18 @@ var init_redaction = __esm({
       // VAULT_TOKEN, `~/.vault-token` and `vault login` / `vault token create`
       // print.
       { name: "databricks_token", regex: /\bdapi[a-f0-9]{32}(?:-\d)?(?!\w)/g },
+      // OpenShift OAuth access tokens (`sha256~` + 43, the format in Gitleaks), which
+      // `oc whoami -t`, `oc login --token=…` and kubeconfig files print.
+      { name: "openshift_token", regex: /\bsha256~[A-Za-z0-9_-]{43}(?![\w-])/g },
       // Clojars deploy tokens (`CLOJARS_` + 60 alphanumerics, the shape in Gitleaks
       // `clojars-api-token`), which CLOJARS_PASSWORD lines, Leiningen credentials
       // and Maven settings.xml print.
       { name: "clojars_token", regex: /\bCLOJARS_[A-Za-z0-9]{60}(?!\w)/g },
       { name: "vault_token", regex: /\b(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g },
+      // A PEM private key in base64, which starts as `-----BEGIN … PRIVATE KEY` encodes:
+      // `client-key-data` in a kubeconfig, `tls.key` in a Kubernetes Secret, and keys
+      // kept in CI variables. A certificate encodes differently and stays.
+      { name: "private_key_base64", regex: /\bLS0tLS1CRUdJTi(?:BQUklWQVRFIEtF|BSU0EgUFJJVkFURSBL|BFQyBQUklWQVRFIEtF|BPUEVOU1NIIFBSSVZBVEUgS0VZ|BFTkNSWVBURUQgUFJJVkFURSBL)[A-Za-z0-9+\/]{40,}={0,2}/g },
       // HCP Terraform / Terraform Cloud API tokens (14 characters + `.atlasv1.` + 67,
       // the format TruffleHog's terraformcloudpersonaltoken detector matches), which
       // TF_TOKEN_app_terraform_io lines, `credentials.tfrc.json` dumps, `token = …`
@@ -3053,6 +3165,18 @@ var init_redaction = __esm({
       // openai_key, and Perplexity model ids share it (`pplx-embed-v1-4b`), so
       // the fixed 48-char alphanumeric body keeps the model ids out.
       { name: "perplexity_key", regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
+      // Together AI API keys (`tgp_v1_` + 43), which TOGETHER_API_KEY lines print.
+      { name: "together_key", regex: /\btgp_v1_[A-Za-z0-9_-]{43}(?![\w-])/g },
+      // Jina AI API keys (`jina_` + 60), which JINA_API_KEY lines and MCP configs print.
+      { name: "jina_key", regex: /\bjina_[A-Za-z0-9]{60}(?!\w)/g },
+      // Cursor API keys (`key_` + 64 hex), which CURSOR_API_KEY lines print.
+      { name: "cursor_key", regex: /\bkey_[0-9a-f]{64}(?!\w)/g },
+      // Voyage AI API keys (`pa-` + 43), which VOYAGE_API_KEY lines print. A digit and a
+      // capital keep out long kebab-case names.
+      { name: "voyage_key", regex: /\bpa-(?=[A-Za-z_-]{0,42}\d)(?=[a-z0-9_-]{0,42}[A-Z])[A-Za-z0-9_-]{43}(?![\w-])/g },
+      // Weights & Biases API keys (`wandb_v1_` + 40 or more), which WANDB_API_KEY lines
+      // and `wandb login` commands print. The older bare 40-hex keys look like git SHAs.
+      { name: "wandb_key", regex: /\bwandb_v1_[A-Za-z0-9_]{40,200}(?!\w)/g },
       // Neon API keys (`napi_` + 64 characters, the format
       // https://neon.com/docs/manage/api-keys documents), which NEON_API_KEY lines,
       // `neonctl … --api-key`, Neon MCP server configs and `Authorization: Bearer`
@@ -3082,6 +3206,16 @@ var init_redaction = __esm({
       // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
       // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
       { name: "new_relic_key", regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
+      // Dynatrace API tokens (`dt0c01.` + 24 + `.` + 64, the format Dynatrace documents),
+      // which DT_API_TOKEN lines and `Authorization: Api-Token` headers print.
+      { name: "dynatrace_token", regex: /\bdt0[a-z]\d{2}\.[A-Z0-9]{24}\.[A-Z0-9]{64}(?!\w)/g },
+      // Harness personal access tokens, which HARNESS_API_KEY lines and `x-api-key` headers print.
+      { name: "harness_token", regex: /\bpat\.[A-Za-z0-9_-]{22}\.[0-9a-f]{24}\.[A-Za-z0-9]{20}(?!\w)/g },
+      // EasyPost production (`EZAK`) and test (`EZTK`) API keys, which EASYPOST_API_KEY lines print.
+      { name: "easypost_key", regex: /\bEZ[AT]K[A-Za-z0-9]{54}(?!\w)/g },
+      // Flutterwave secret keys (`FLWSECK-…-X`, with `_TEST` in test mode), which
+      // FLW_SECRET_KEY lines print. Public `FLWPUBK` keys stay readable.
+      { name: "flutterwave_key", regex: /\bFLWSECK(?:_TEST)?-[0-9a-z]{32}-X(?!\w)/g },
       // Figma personal access tokens (`figd_` + 40 or more chars), which
       // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
       // headers print.
@@ -3116,6 +3250,41 @@ var init_redaction = __esm({
       // dumps and `Authorization: Bearer` headers print.
       { name: "prefect_key", regex: /\bpnu_[A-Za-z0-9]{36}(?!\w)/g },
       { name: "atlassian_token", regex: /\bATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g },
+      // Bitbucket repository, project and workspace access tokens (`ATCTT3…`) and app
+      // passwords (`ATBB` + 32), in the formats TruffleHog and Nosey Parker use.
+      { name: "bitbucket_token", regex: /\b(?:ATCTT3[A-Za-z0-9_=-]{100,}|ATBB[A-Za-z0-9]{32})(?![\w=-])/g },
+      // ElevenLabs API keys (`sk_` + 48 hex, TruffleHog's elevenlabs detector), which
+      // ELEVENLABS_API_KEY lines, MCP server configs and `xi-api-key` headers print.
+      { name: "elevenlabs_key", regex: /\bsk_[a-f0-9]{48}(?!\w)/g },
+      // Fireworks AI API keys (`fw_` + 20-40 characters, TruffleHog's fireworks
+      // detector), which FIREWORKS_API_KEY lines print.
+      { name: "fireworks_key", regex: /\bfw_[A-Za-z0-9]{20,40}(?!\w)/g },
+      // Tavily API keys (`tvly-`, also `tvly-dev-` and `tvly-prod-`), which
+      // TAVILY_API_KEY lines and Tavily MCP server configs print. Tavily documents
+      // the prefix but no length; 20 keeps placeholders such as `tvly-YOUR_API_KEY`.
+      { name: "tavily_key", regex: /\btvly-[A-Za-z0-9_-]{20,}(?!\w)/g },
+      // Firecrawl API keys (`fc-` + 32 hex), which FIRECRAWL_API_KEY lines and
+      // Firecrawl MCP server configs print.
+      { name: "firecrawl_key", regex: /\bfc-[a-f0-9]{32}(?![\w-])/g },
+      // HubSpot private app access tokens (`pat-na1-` or another region + a UUID,
+      // TruffleHog's hubspot detector), which HUBSPOT_ACCESS_TOKEN lines print.
+      { name: "hubspot_token", regex: /\bpat-(?:na|eu|ap)[0-9]-[A-Za-z0-9]{8}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{12}(?![\w-])/g },
+      // Vercel Blob read-write tokens (`vercel_blob_rw_` + the store id + `_` + the
+      // secret), which BLOB_READ_WRITE_TOKEN lines from `vercel env pull` print.
+      { name: "vercel_blob_token", regex: /\bvercel_blob_rw_[A-Za-z0-9]+_[A-Za-z0-9]{20,}(?!\w)/g },
+      // Dropbox access tokens (`sl.` or `sl.u.` + 130 or more characters,
+      // TruffleHog's dropbox detector), which DROPBOX_ACCESS_TOKEN lines print.
+      { name: "dropbox_token", regex: /\bsl\.(?:u\.)?[A-Za-z0-9_-]{130,}(?!\w)/g },
+      // Typeform personal access tokens (`tfp_` + 40-59 characters, TruffleHog's
+      // typeform detector), which TYPEFORM_TOKEN lines print.
+      { name: "typeform_token", regex: /\btfp_[A-Za-z0-9_]{40,59}(?!\w)/g },
+      // JFrog Artifactory API keys (`AKCp` + 69) and reference tokens (`cmVmdGtu` +
+      // 56), Gitleaks' and TruffleHog's formats, which `jf config` dumps, .npmrc
+      // files and `curl -H "X-JFrog-Art-Api: …"` commands print.
+      { name: "jfrog_token", regex: /\b(?:AKCp[A-Za-z0-9]{69}|cmVmdGtu[A-Za-z0-9]{56})(?!\w)/g },
+      // Mailchimp Marketing API keys (32 hex + `-us` + the data center number, the
+      // format in Gitleaks and TruffleHog), which MAILCHIMP_API_KEY lines print.
+      { name: "mailchimp_key", regex: /\b[0-9a-f]{32}-us[0-9]{1,2}(?![\w-])/g },
       // Incoming webhook URLs carry their secret in the path, so anyone holding
       // one can post to the channel: Slack (`hooks.slack.com/services/T…/B…/…`,
       // plus workflow and trigger URLs) and Discord (`discord.com/api/webhooks/
@@ -3126,6 +3295,9 @@ var init_redaction = __esm({
       // non-URL character), so `example.com/hooks.slack.com/…` keeps its path, and
       // it matches in any letter case, as DNS does; the path stays case-sensitive.
       { name: "slack_webhook", regex: new RegExp(String.raw`(?<=${webhookHost(String.raw`hooks\.slack\.com`)}\/(?:services|workflows|triggers)\/T[A-Z0-9]+\/[A-Z0-9]+\/(?:[0-9]+\/)?)[A-Za-z0-9]{20,}(?!\w)`, "g") },
+      // Other webhook URLs where whoever holds the URL can post: Zapier, Feishu and
+      // Lark bots, Google Chat, DingTalk and WeCom. Only the secret part goes.
+      { name: "chat_webhook", regex: new RegExp(String.raw`(?<=${webhookHost(String.raw`hooks\.zapier\.com`)}\/hooks\/catch\/[0-9]+\/|${webhookHost(String.raw`open\.(?:feishu\.cn|larksuite\.com)`)}\/open-apis\/bot\/(?:v2\/)?hook\/|${webhookHost(String.raw`chat\.googleapis\.com`)}\/v1\/spaces\/[\w-]+\/messages\?(?:key=[^&\\]{1,80}(?:&|\\{1,3}u0026))?token=|${webhookHost(String.raw`oapi\.dingtalk\.com`)}\/robot\/send\?access_token=|${webhookHost(String.raw`qyapi\.weixin\.qq\.com`)}\/cgi-bin\/webhook\/send\?key=)[A-Za-z0-9_-]{5,}(?:%3[Dd])*`, "g") },
       { name: "discord_webhook", regex: new RegExp(String.raw`(?<=${webhookHost(String.raw`(?:(?:ptb|canary)\.)?discord(?:app)?\.com`)}\/api\/(?:v\d+\/)?webhooks\/[0-9]{17,20}\/)[A-Za-z0-9_-]{60,}(?![\w-])`, "g") },
       // claude-mem's own credentials: server API keys (`cmem_` + 43 base64url
       // chars, server-bootstrap.ts createRawApiKey) and cmem.ai Pro memory keys.
@@ -3136,6 +3308,7 @@ var init_redaction = __esm({
       // `OLDPWD` environment variables hold a working directory, not a secret.
       { name: "generic_password", regex: genericBuiltinRegex(keyedLookbehind(String.raw`\b(?:\w*_?(?:password|passwd)|\w+_pwd)`)) },
       { name: "generic_token", regex: GENERIC_TOKEN_REGEX },
+      { name: "generic_token", regex: GENERIC_CAMEL_TOKEN_REGEX },
       { name: "bearer_token", regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Bearer${BOUNDED_SPACE})`) },
       // `Authorization: Basic …` carries base64(user:password), a password anyone
       // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
@@ -3184,7 +3357,16 @@ var init_redaction = __esm({
       reader("(?:go|l)?pass", String.raw`${GAP}show\b`),
       // `git credential fill` and a helper's own `get`, such as `git credential-osxkeychain get`.
       reader("git", String.raw`${OPTIONS}${GAP}credential(?:${GAP}fill|-[\w-]+${GAP}get)\b`),
-      reader("heroku", String.raw`${GAP}config(?::get)?(?![\w:.-])`)
+      reader("heroku", String.raw`${GAP}config(?::get)?(?![\w:.-])`),
+      // Without a subcommand, `infisical secrets` and `railway variables` list every value.
+      reader("infisical", String.raw`${OPTIONS}${GAP}(?:export\b|secrets(?:${GAP}get\b|(?=${OPTIONS}[ \t]*(?:$|[\n|;&>]))))`),
+      reader("railway", String.raw`${OPTIONS}${GAP}var(?:s|iables?)?(?:${GAP}(?:list|ls)\b|(?=${OPTIONS}[ \t]*(?:$|[\n|;&>]))(?!${SEGMENT}\s--(?:set|delete)\b))`),
+      reader("(?:netlify|ntl)", String.raw`${OPTIONS}${GAP}env:(?:get\b|list\b(?=${SEGMENT}\s--(?:plain|json)\b))`),
+      reader("firebase", String.raw`${OPTIONS}${GAP}functions:secrets:access\b`),
+      reader("chamber", String.raw`${OPTIONS}${GAP}(?:read|export|env)\b`),
+      reader("dotenvx", String.raw`${OPTIONS}${GAP}get\b`),
+      reader("pulumi", String.raw`\s(?=${SEGMENT}--show-secrets\b)`),
+      reader("(?:keyring|rbw)", String.raw`${OPTIONS}${GAP}get\b`)
     ];
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERLAP_CHARS = 64 * 1024;
@@ -3200,7 +3382,8 @@ var init_redaction = __esm({
     BUILTINS_ONLY = { enabled: true, disabledBuiltinPatterns: [], customPatterns: [], logMatches: false };
     REDACTION_REQUESTED_IN_RAW = /"CLAUDE_MEM_REDACT_ENABLED"\s*:\s*"true"/;
     GENERIC_PASSWORD_KEY = /(?:password|passwd)$|\w_pwd$/i;
-    GENERIC_TOKEN_KEY = /(?:^|_)(?:secret|token|api_key)$/i;
+    GENERIC_TOKEN_KEY = /(?:^|_)(?:secret|token|api_?key)$|^xi?-api-key$/i;
+    GENERIC_CAMEL_TOKEN_KEY = /[A-Za-z0-9](?:Secret|Token|A(?:pi|PI)Key)$/;
     WHOLE_GENERIC_VALUE = new RegExp(`^${GENERIC_VALUE_CLASS}{8,}$`);
     AUTHORIZATION_KEY = /^(?:proxy-)?authorization$/i;
     KEYED_BEARER_VALUE = new RegExp(`^(${BOUNDED_SPACE}Bearer${BOUNDED_SPACE})${GENERIC_VALUE}`, "i");
@@ -3215,6 +3398,26 @@ var init_redaction = __esm({
     IDENTIFIER_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}_.-`;
     SECRET_VALUE_CLASS = String.raw`[A-Za-z0-9_\-./+=~!@#%^&*]`;
     FIELD_QUOTE = String.raw`(?:\\?["'])?`;
+    PATTERNS_WITH_OWN_RULE = /* @__PURE__ */ new Set([
+      "private_key_pem",
+      "jwt",
+      "url_credentials",
+      "cookie_header",
+      "curl_cookie",
+      "aws_access_key",
+      "openai_key",
+      "anthropic_key",
+      "github_pat",
+      "google_api_key",
+      "huggingface_token",
+      "groq_key",
+      "xai_key",
+      "npm_token",
+      "pypi_token",
+      "sendgrid_key",
+      "claude_mem_key"
+    ]);
+    SERVICE_TOKEN_PATTERNS = BUILTIN_COMPILED_PATTERNS.filter(({ name }) => !PATTERNS_WITH_OWN_RULE.has(name));
     SECRET_NAME_WORDS = String.raw`password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`;
     SECRET_NAME_WORD_PATTERN = new RegExp(SECRET_NAME_WORDS, "gi");
     SECRET_ASSIGNMENT_AFTER_NAME = new RegExp(`${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{8,})`, "y");
@@ -3223,6 +3426,7 @@ var init_redaction = __esm({
       "gi"
     );
     URL_SCHEME_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}+.-`;
+    CUT_PRIVATE_KEY = BUILTIN_REDACTION_PATTERNS.find(({ name }) => name === "private_key_pem").regex;
     OUTBOUND_PLACEHOLDER = String.raw`\{\{[A-Z][A-Z0-9_]*_[a-z2-7]{8}\}\}`;
     OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(OUTBOUND_PLACEHOLDER, "g");
     WHOLE_OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(`^${OUTBOUND_PLACEHOLDER}$`);
@@ -3639,7 +3843,7 @@ function gitUrl(product) {
 }
 function outputText(call, response) {
   if (typeof response === "string") return response;
-  if (response && typeof response === "object") return [response.stdout, response.stderr, response.result, response.error].filter((part) => typeof part === "string").join("\n");
+  if (response && typeof response === "object") return [response.stdout, response.stderr, response.output, response.returnDisplay, response.result, response.error].filter((part) => typeof part === "string").join("\n");
   return typeof call.tool_response === "string" ? call.tool_response : "";
 }
 function commitSubjects(command2) {
@@ -3991,7 +4195,7 @@ function shellArgs(text6, ps) {
   return tokens;
 }
 function pullRequestTitle(command2, shell) {
-  const ps = shell === "PowerShell", unquote2 = ps ? unquotePowerShellWord : unquoteShellWord;
+  const ps = POWERSHELL_TOOLS.has(shell), unquote2 = ps ? unquotePowerShellWord : unquoteShellWord;
   const tokens = shellArgs(command2, ps);
   let title;
   const accept = (raw, attached = false) => {
@@ -4072,7 +4276,12 @@ function gitProductsFromCommand(command2, response, out, { atEpoch = null, sourc
   return products.map((product) => ({ ...product, url: gitUrl(product) }));
 }
 function productsFromToolUse(call) {
-  const input2 = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
+  const input2 = parse(call.tool_input) ?? {};
+  let response = parse(call.tool_response);
+  if (call.tool_name === "terminal" && typeof response === "string") {
+    const result = parse(response);
+    if (result && typeof result === "object") response = { ...result, is_error: !!result.exit_code };
+  }
   const sourceRef2 = { kind: "tool-use", id: call.id };
   const atEpoch = call.created_at_epoch ?? null;
   if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
@@ -4276,7 +4485,7 @@ function readProductRecords(read, sinceEpoch, limit = 2e3, { database } = {}) {
     FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   return { productCalls, productObservations, productDeliverables };
 }
-var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, SHELL_WORD, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, unquotePowerShellWord, GH_PR_LONG_VALUE_FLAGS, GH_PR_SHORT_VALUE_FLAGS, GH_PR_SHORT_BOOL_FLAGS, BASH_REDIRECTION, POWERSHELL_REDIRECTION, HEREDOC_OP, BASH_BACKTICK, POWERSHELL_HERE_STRING, POWERSHELL_SINGLE_QUOTED, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
+var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, POWERSHELL_TOOLS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, SHELL_WORD, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, unquotePowerShellWord, GH_PR_LONG_VALUE_FLAGS, GH_PR_SHORT_VALUE_FLAGS, GH_PR_SHORT_BOOL_FLAGS, BASH_REDIRECTION, POWERSHELL_REDIRECTION, HEREDOC_OP, BASH_BACKTICK, POWERSHELL_HERE_STRING, POWERSHELL_SINGLE_QUOTED, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -4305,7 +4514,17 @@ var init_work_product = __esm({
       { match: /chatgpt_space__create_page$/, kind: "page" },
       { match: /sites__save_version_and_deploy/, kind: "deployment" }
     ];
-    SHELL_COMMAND_FIELDS = { Bash: "command", PowerShell: "command", run_command: "command", exec_command: "cmd" };
+    SHELL_COMMAND_FIELDS = {
+      Bash: "command",
+      PowerShell: "command",
+      run_command: "command",
+      exec_command: "cmd",
+      execute_pwsh: "command",
+      exec: "command",
+      run_shell_command: "command",
+      terminal: "command"
+    };
+    POWERSHELL_TOOLS = /* @__PURE__ */ new Set(["PowerShell", "execute_pwsh"]);
     GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
     GITHUB_CONNECTOR_PULL_REQUEST_TOOL = "mcp__codex_apps__github_create_pull_request";
     WORK_PRODUCT_FIELDS = /* @__PURE__ */ new Set(["work_product", "work_products", "deliverable", "deliverables"]);
@@ -4703,10 +4922,20 @@ var init_project_environments = __esm({
 
 // src/utils/project-name.ts
 import path3 from "path";
-import { existsSync as existsSync11, realpathSync as realpathSync4, statSync as statSync6 } from "fs";
+import { existsSync as existsSync11, readFileSync as readFileSync9, realpathSync as realpathSync4, statSync as statSync6 } from "fs";
 import { homedir as homedir7, tmpdir } from "os";
 import { execFileSync } from "child_process";
-function projectGit(dir, args) {
+function isAntigravityBrainScratchPath(cwd) {
+  if (!cwd || typeof cwd !== "string") return false;
+  return ANTIGRAVITY_BRAIN_SCRATCH_RE.test(cwd.trim());
+}
+function getAntigravityGeneralProjectName() {
+  const configured = process.env.CLAUDE_MEM_ANTIGRAVITY_GENERAL_PROJECT?.trim();
+  return configured || ANTIGRAVITY_GENERAL_PROJECT;
+}
+function projectGit(dir, args, deadlineAt) {
+  const timeout = deadlineAt === void 0 ? GIT_PROBE_TIMEOUT_MS : Math.min(GIT_PROBE_TIMEOUT_MS, deadlineAt - Date.now());
+  if (timeout <= 0) return null;
   const retryAt = gitTimeouts.get(dir);
   if (retryAt !== void 0 && retryAt > Date.now()) return null;
   gitTimeouts.delete(dir);
@@ -4716,11 +4945,12 @@ function projectGit(dir, args) {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
-      timeout: GIT_PROBE_TIMEOUT_MS,
+      timeout,
       killSignal: "SIGKILL"
     });
   } catch (error62) {
     if (error62.code === "ETIMEDOUT") {
+      if (deadlineAt !== void 0) throw error62;
       if (gitTimeouts.size >= MAX_GIT_TIMEOUT_ENTRIES) gitTimeouts.delete(gitTimeouts.keys().next().value);
       gitTimeouts.set(dir, Date.now() + GIT_TIMEOUT_FALLBACK_MS);
       logger.warn("PROJECT_NAME", "Git project lookup timed out. Using the path fallback for 30 seconds.");
@@ -4729,9 +4959,9 @@ function projectGit(dir, args) {
     throw error62;
   }
 }
-function probeGitRepoRoot(dir) {
+function probeGitRepoRoot(dir, deadlineAt) {
   try {
-    const root = projectGit(dir, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
+    const root = projectGit(dir, ["rev-parse", "--show-toplevel"], deadlineAt)?.replace(/\n$/, "");
     return root || null;
   } catch (error62) {
     const err = error62 instanceof Error ? error62 : new Error(String(error62));
@@ -4749,13 +4979,115 @@ function nearestGitEntry(dir) {
     current = parent;
   }
 }
-function findGitRepoRoot(dir) {
+function gitEnvOverridesRepoLookup() {
+  return GIT_REPO_LOOKUP_ENV.some((name) => (process.env[name] ?? "") !== "");
+}
+function looksLikeBareRepository(dir) {
+  return existsSync11(path3.join(dir, "HEAD")) && existsSync11(path3.join(dir, "objects")) && existsSync11(path3.join(dir, "refs"));
+}
+function gitConfigRequiresGit(text6) {
+  let section = "";
+  for (const rawLine of text6.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const sectionMatch = line.match(/^\[([^\]]*)\]/);
+    if (sectionMatch) {
+      section = sectionMatch[1].trim().toLowerCase();
+      if (section === "include" || section.startsWith("includeif")) return true;
+      line = line.slice(sectionMatch[0].length).trim();
+    }
+    const eq = line.indexOf("=");
+    const key = (eq === -1 ? line : line.slice(0, eq)).trim().toLowerCase();
+    const value = eq === -1 ? "" : line.slice(eq + 1);
+    if (section === "core" && key === "worktree" && value.trim() !== "") return true;
+    if (section === "core" && key === "bare" && value.trim().toLowerCase() !== "false") return true;
+  }
+  return false;
+}
+function gitDirRequiresGit(gitDir, commonDir) {
+  const configFile = path3.join(commonDir, "config");
+  if (existsSync11(configFile)) {
+    try {
+      if (gitConfigRequiresGit(readFileSync9(configFile, "utf-8"))) return true;
+    } catch {
+      return true;
+    }
+  }
+  if (existsSync11(path3.join(gitDir, "config.worktree"))) return true;
+  return false;
+}
+function rootFromNearestGitEntry(key, gitEntry) {
+  if (isWithin(key, gitEntry)) return void 0;
+  let entryStat;
+  try {
+    entryStat = statSync6(gitEntry);
+    if (statSync6(key).dev !== entryStat.dev) return void 0;
+  } catch {
+    return void 0;
+  }
+  const root = path3.dirname(gitEntry);
+  let gitDir;
+  if (entryStat.isDirectory()) {
+    gitDir = gitEntry;
+  } else if (entryStat.isFile()) {
+    let content;
+    try {
+      content = readFileSync9(gitEntry, "utf-8").replace(/[\r\n]+$/, "");
+    } catch {
+      return void 0;
+    }
+    const match = content.match(/^gitdir:\s*(.+)$/s);
+    if (!match) return void 0;
+    gitDir = path3.resolve(root, match[1]);
+    let gitDirStat;
+    try {
+      gitDirStat = statSync6(gitDir);
+    } catch {
+      return void 0;
+    }
+    if (!gitDirStat.isDirectory()) return void 0;
+  } else {
+    return void 0;
+  }
+  if (!existsSync11(path3.join(gitDir, "HEAD"))) return void 0;
+  let commonDir = gitDir;
+  const commonFile = path3.join(gitDir, "commondir");
+  if (existsSync11(commonFile)) {
+    try {
+      const relative = readFileSync9(commonFile, "utf-8").replace(/[\r\n]+$/, "");
+      if (!relative) return void 0;
+      commonDir = path3.resolve(gitDir, relative);
+    } catch {
+      return void 0;
+    }
+  }
+  if (gitDirRequiresGit(gitDir, commonDir)) return void 0;
+  return root;
+}
+function findGitRepoRoot(dir, deadlineAt) {
   const key = realpathOrSelf3(path3.resolve(dir));
+  let dirStat;
+  try {
+    dirStat = statSync6(key);
+  } catch {
+    dirStat = null;
+  }
+  if (!dirStat?.isDirectory()) return null;
+  const envOverrides = gitEnvOverridesRepoLookup();
   const gitEntry = nearestGitEntry(key);
+  if (!envOverrides) {
+    if (gitEntry !== null) {
+      const fastRoot = rootFromNearestGitEntry(key, gitEntry);
+      if (fastRoot !== void 0) return fastRoot;
+    } else if (!looksLikeBareRepository(key)) {
+      return null;
+    }
+  }
   const cached2 = gitRoots.get(key);
-  if (cached2 && cached2.gitEntry === gitEntry && cached2.expiresAtMs > Date.now()) return cached2.root;
+  if (!envOverrides && cached2 && cached2.gitEntry === gitEntry && cached2.expiresAtMs > Date.now()) return cached2.root;
   gitRoots.delete(key);
-  const root = probeGitRepoRoot(dir);
+  const root = probeGitRepoRoot(dir, deadlineAt);
+  if (deadlineAt !== void 0 || envOverrides) return root;
   if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) gitRoots.delete(gitRoots.keys().next().value);
   gitRoots.set(key, { root, gitEntry, expiresAtMs: root === null ? Date.now() + GIT_TIMEOUT_FALLBACK_MS : Number.POSITIVE_INFINITY });
   return root;
@@ -4871,10 +5203,20 @@ function remoteProjectKeys(url3) {
   if (!pathPart) return null;
   const primary = slugFromPath(pathPart);
   if (!primary) return null;
+  const decoded = decodeSlug(primary);
+  if (decoded !== primary) return { primary: decoded, legacy: primary };
   const host = scpFormMatch?.[1];
   if (!host?.includes(":")) return { primary };
   const legacy = slugFromPath(host.slice(host.indexOf(":") + 1) + ":" + pathPart);
   return { primary, legacy };
+}
+function decodeSlug(slug) {
+  if (/%(?:2f|5c|[01][0-9a-f]|7f)/i.test(slug)) return slug;
+  try {
+    return decodeURIComponent(slug);
+  } catch {
+    return slug;
+  }
 }
 function slugFromPath(pathPart) {
   const segments = pathPart.split("/").filter((segment) => segment && segment !== "_git");
@@ -4882,9 +5224,9 @@ function slugFromPath(pathPart) {
   if (segments.length === 1) return segments[0];
   return null;
 }
-function deriveRemoteProject(repoRoot) {
+function deriveRemoteProject(repoRoot, deadlineAt) {
   try {
-    const url3 = projectGit(repoRoot, ["remote", "get-url", "origin"])?.trim() ?? "";
+    const url3 = projectGit(repoRoot, ["remote", "get-url", "origin"], deadlineAt)?.trim() ?? "";
     return remoteProjectKeys(url3);
   } catch (error62) {
     const err = error62 instanceof Error ? error62 : new Error(String(error62));
@@ -4902,12 +5244,13 @@ function gitConfigStamp(repoRoot) {
     return null;
   }
 }
-function gitRemoteProject(repoRoot) {
+function gitRemoteProject(repoRoot, deadlineAt) {
   if (!useGitRemoteProjectNames()) return null;
   const stamp2 = gitConfigStamp(repoRoot);
   const cached2 = remoteKeysByRepoRoot.get(repoRoot);
   if (cached2 && cached2.stamp === stamp2) return cached2.keys;
-  const keys = deriveRemoteProject(repoRoot);
+  const keys = deriveRemoteProject(repoRoot, deadlineAt);
+  if (deadlineAt !== void 0) return keys;
   if (!gitTimeouts.has(repoRoot)) remoteKeysByRepoRoot.set(repoRoot, { stamp: stamp2, keys });
   return keys;
 }
@@ -4926,7 +5269,11 @@ function getProjectName(cwd, platform = process.platform) {
   if (remote) {
     return remote.primary;
   }
-  const nameSource = repoRoot ?? findMarkerProjectRoot(expanded) ?? expanded;
+  const markerRoot = repoRoot ? null : findMarkerProjectRoot(expanded);
+  if (!repoRoot && !markerRoot && isAntigravityBrainScratchPath(expanded)) {
+    return getAntigravityGeneralProjectName();
+  }
+  const nameSource = repoRoot ?? markerRoot ?? expanded;
   return projectNameFromSource(cwd, nameSource);
 }
 function buildWorktreeProjectKey(parentProjectName, worktreeName) {
@@ -4941,7 +5288,7 @@ function submoduleLeaf(info, repoRoot) {
 function getProjectContext(cwd, platform = process.platform) {
   return getProjectContextWithRoot(cwd, platform).context;
 }
-function getProjectContextWithRoot(cwd, platform = process.platform) {
+function getProjectContextWithRoot(cwd, platform = process.platform, deadlineAt) {
   if (!cwd || cwd.trim() === "") {
     const fallback = getProjectName(cwd, platform);
     return {
@@ -4950,9 +5297,9 @@ function getProjectContextWithRoot(cwd, platform = process.platform) {
     };
   }
   const expandedCwd = expandHome(cwd, platform);
-  const repoRoot = findGitRepoRoot(expandedCwd);
+  const repoRoot = findGitRepoRoot(expandedCwd, deadlineAt);
   const pathContext = getPathProjectContext(cwd, expandedCwd, repoRoot);
-  const remote = repoRoot ? gitRemoteProject(repoRoot) : null;
+  const remote = repoRoot ? gitRemoteProject(repoRoot, deadlineAt) : null;
   const derivedContext = remote ? withPrimaryKey(
     pathContext,
     remote.primary,
@@ -4977,6 +5324,10 @@ function withPrimaryKey(context, primary, keySource, readKeys = context.allProje
 }
 function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   const markerRoot = repoRoot ? null : findMarkerProjectRoot(expandedCwd);
+  if (!repoRoot && !markerRoot && isAntigravityBrainScratchPath(expandedCwd)) {
+    const generalProject = getAntigravityGeneralProjectName();
+    return { primary: generalProject, parent: null, isWorktree: false, isSubmodule: false, allProjects: [generalProject], keySource: "path" };
+  }
   const cwdProjectName = projectNameFromSource(cwd, repoRoot ?? markerRoot ?? expandedCwd);
   const checkoutRoot = repoRoot ?? expandedCwd;
   const worktreeInfo = detectWorktree(checkoutRoot);
@@ -5014,7 +5365,7 @@ function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   const allProjects = windowsPathLegacyKey ? [windowsPathLegacyKey, cwdProjectName] : [cwdProjectName];
   return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects, keySource: "path" };
 }
-var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, MAX_GIT_ROOT_CACHE_ENTRIES, gitRoots, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, WINDOWS_DRIVE_PREFIX_PATTERN, WINDOWS_UNC_PREFIX_PATTERN, WINDOWS_DRIVE_ROOT_PATTERN, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
+var UNKNOWN_PROJECT_NAME, ANTIGRAVITY_GENERAL_PROJECT, ANTIGRAVITY_BRAIN_SCRATCH_RE, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, MAX_GIT_ROOT_CACHE_ENTRIES, gitRoots, GIT_REPO_LOOKUP_ENV, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, WINDOWS_DRIVE_PREFIX_PATTERN, WINDOWS_UNC_PREFIX_PATTERN, WINDOWS_DRIVE_ROOT_PATTERN, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
@@ -5028,11 +5379,23 @@ var init_project_name = __esm({
     init_worktree();
     init_project_environments();
     UNKNOWN_PROJECT_NAME = "unknown-project";
+    ANTIGRAVITY_GENERAL_PROJECT = "antigravity-general";
+    ANTIGRAVITY_BRAIN_SCRATCH_RE = /(?:^|[\\/])(?:\.gemini[\\/])?antigravity(?:-(?:cli|ide))?[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]?$/i;
     GIT_TIMEOUT_FALLBACK_MS = 3e4;
     MAX_GIT_TIMEOUT_ENTRIES = 128;
     gitTimeouts = /* @__PURE__ */ new Map();
     MAX_GIT_ROOT_CACHE_ENTRIES = 512;
     gitRoots = /* @__PURE__ */ new Map();
+    GIT_REPO_LOOKUP_ENV = [
+      "GIT_DIR",
+      "GIT_WORK_TREE",
+      "GIT_COMMON_DIR",
+      "GIT_INDEX_FILE",
+      "GIT_CEILING_DIRECTORIES",
+      "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+      "GIT_CONFIG_PARAMETERS",
+      "GIT_CONFIG_COUNT"
+    ];
     PROJECT_ROOT_MARKERS = [".claude-mem-project", ".claude-mem.json"];
     MAX_MARKER_WALK_DEPTH = 64;
     WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:[\\/]/;
@@ -6884,7 +7247,7 @@ var init_oauth_token = __esm({
 });
 
 // src/shared/EnvManager.ts
-import { existsSync as existsSync13, readFileSync as readFileSync9, mkdirSync as mkdirSync4, chmodSync as chmodSync2 } from "fs";
+import { existsSync as existsSync13, readFileSync as readFileSync10, mkdirSync as mkdirSync4, chmodSync as chmodSync2 } from "fs";
 import { parseEnv as parseEnv2 } from "util";
 function envFilePath() {
   return process.env.CLAUDE_MEM_ENV_FILE ?? paths.envFile();
@@ -6898,7 +7261,7 @@ function loadClaudeMemEnv() {
     return {};
   }
   try {
-    const content = readFileSync9(envFile, "utf-8");
+    const content = readFileSync10(envFile, "utf-8");
     const parsed = parseEnvFile(content);
     const result = {};
     for (const key of CREDENTIAL_KEYS) {
@@ -7056,12 +7419,12 @@ __export(request_judge_exports, {
   routeUndecided: () => routeUndecided,
   rulesJudge: () => rulesJudge
 });
-import { readFileSync as readFileSync10 } from "node:fs";
+import { readFileSync as readFileSync11 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "18.4.0";
+  if (true) return "18.5.0";
   try {
-    return JSON.parse(readFileSync10(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
+    return JSON.parse(readFileSync11(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
     return "0.0.0-dev";
   }
@@ -7431,7 +7794,7 @@ var init_request_judge = __esm({
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
 import { createHash as createHash6 } from "node:crypto";
-import { readFileSync as readFileSync11, readdirSync as readdirSync3, statSync as statSync7 } from "node:fs";
+import { readFileSync as readFileSync12, readdirSync as readdirSync3, statSync as statSync7 } from "node:fs";
 import { join as join11 } from "node:path";
 function placeholders(values2) {
   return values2.map(() => "?").join(",");
@@ -7616,7 +7979,7 @@ function readGoals(database) {
 }
 function readBytes(path5) {
   try {
-    return readFileSync11(path5);
+    return readFileSync12(path5);
   } catch (error62) {
     if (error62.code === "ENOENT") return null;
     throw error62;
@@ -8653,7 +9016,7 @@ function refreshNeeds({ dir = LEDGER_DIR, database, now = Date.now(), days = 14,
   };
 }
 function readInput(source) {
-  return JSON.parse(readFileSync11(source === "-" ? 0 : source, "utf8"));
+  return JSON.parse(readFileSync12(source === "-" ? 0 : source, "utf8"));
 }
 function textOption(args, name) {
   const index = args.indexOf(`--${name}`);
@@ -9135,7 +9498,7 @@ import { existsSync as existsSync14 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync12, readdirSync as readdirSync4, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, statSync as statSync8 } from "node:fs";
+import { readFileSync as readFileSync13, readdirSync as readdirSync4, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, statSync as statSync8 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
@@ -9341,7 +9704,7 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
   for (const observation of observations) if (mediaById.has(observation.id)) observation.media = mediaById.get(observation.id);
   const summaries = safeRead(database, `SELECT id, project, memory_session_id, prompt_number, request, completed, next_steps, ${createdMs} AS created_at_epoch
     FROM session_summaries ORDER BY created_at_epoch DESC, id DESC LIMIT ?`, [summaryLimit]);
-  const { productCalls, productObservations, productDeliverables } = readProductRecords((sql, params) => safeRead(database, sql, params), workSinceEpoch, 2e3, { database });
+  const { productCalls, productObservations, productDeliverables } = readProductRecords((sql, params) => safeRead(database, sql, params), Math.min(workSinceEpoch, now - REQUEST_WINDOW_MS), 2e3, { database });
   const ids = [...new Set([...calls, ...productCalls].map((call) => call.session_db_id).filter((id) => id != null))];
   const memoryIds = [...new Set([...observations, ...summaries, ...productObservations].map((row) => row.memory_session_id).filter(Boolean))];
   const predicates = [], args = [];
@@ -9555,7 +9918,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     if (!groups.has(id)) {
       const label = platformLabel(platform);
       const lifecycle = session && agentId ? lifecycleKey(platform, session.content_session_id, agentId) : null;
-      const isSubagent = Boolean(lifecycle && platform === "claude");
+      const isSubagent = Boolean(lifecycle && (platform === "claude" || platform === "muse-code" && agentType === "subagent"));
       const launch = launches.get(lifecycle) ?? null;
       const backgroundStart = launch?.isAsync ? launch.launchedAtEpoch : null;
       groups.set(id, {
@@ -9599,8 +9962,8 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     if ((number4 == null || number4 <= 1) && opening) return { key, text: opening, source: "session-initial-request", sourceId: session.sharedOnly ? null : session.id, url: session.sharedOnly ? null : `/api/work-view/evidence/session/${session.id}` };
     return null;
   }
-  function addActivity(group, entry) {
-    group.lastActivityEpoch = Math.max(group.lastActivityEpoch, entry.atEpoch ?? 0);
+  function addActivity(group, entry, agentEpoch = entry.atEpoch) {
+    group.lastActivityEpoch = Math.max(group.lastActivityEpoch, agentEpoch ?? 0);
     group.activity.push(entry);
     activity.push({ ...entry, agentGroupId: group.id });
   }
@@ -9680,7 +10043,19 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     };
     group.work.push(entry);
     const writtenIn = session && event2 && linkedEvent?.id === event2.id ? conversationKey(session) : null;
-    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
+    addActivity(group, {
+      id: `work-state:${event2?.id ?? item.latestEntryId}`,
+      requestKey,
+      conversationKey: writtenIn,
+      kind: "work-state",
+      title: entry.title,
+      detail: outcome2?.text ?? progress?.text ?? next?.text ?? null,
+      project: entry.project,
+      at: entry.lastUpdateAt,
+      atEpoch: entry.lastUpdateEpoch,
+      sourceRef: entry.sourceRefs[0],
+      url: entry.url
+    }, linkedEvent?.atEpoch);
   }
   const observationBuckets = /* @__PURE__ */ new Map();
   function observationBucket(group, observation, session, request, requestKey, key, { withSummary }) {
@@ -30921,7 +31296,7 @@ var fixedFiles = ["request-groups.json", "story.json", "refresh.json", "agent-wr
 var fileKinds = (name) => name === "request-groups.json" ? ["group", "ignored"] : name === "story.json" ? ["story"] : name === "refresh.json" ? ["refresh"] : name === "agent-written-prompts.json" ? ["exclusion"] : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ["progress"] : [];
 function load(path5) {
   try {
-    const raw = readFileSync12(path5);
+    const raw = readFileSync13(path5);
     if (raw.byteLength > MAX_FILE_BYTES) throw new RangeError("Shared My Work file is over the local import limit");
     return JSON.parse(raw.toString("utf8"));
   } catch (error62) {
@@ -30934,7 +31309,7 @@ function observedFileHash(path5) {
     return digest2(load(path5));
   } catch (error62) {
     if (!(error62 instanceof SyntaxError)) throw error62;
-    return `unparsed:${createHash9("sha256").update(readFileSync12(path5)).digest("hex")}`;
+    return `unparsed:${createHash9("sha256").update(readFileSync13(path5)).digest("hex")}`;
   }
 }
 function writeTemporary(path5, value) {
