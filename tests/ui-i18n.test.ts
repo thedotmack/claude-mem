@@ -149,6 +149,18 @@ describe('UI language catalogs', () => {
     });
   }
 
+  it('words a Russian count so it reads right for 1, 2 and 21 as well as for 5', () => {
+    // A noun right after the number has to change with it (2 человека, 5 человек, 21 человек), which one text cannot do.
+    const two = (words: string) => interpolate({ ...viewerRu, ...myworkRu }[words]!, { count: 2, total: 2, file: 'a.log' });
+    assert.deepEqual([
+      'Show {count} more images', '{count} person on this board', '{count} people on this board', 'Show more ({count} folders)',
+      'Star us on GitHub ({count} stars)', 'Clear the whole log file {file}? Its {total} lines are erased. This cannot be undone.',
+    ].map(two), [
+      'Показать ещё изображения: 2', 'Людей на этой доске: 2', 'Людей на этой доске: 2', 'Показать ещё (папок: 2)',
+      'Поставьте нам звезду на GitHub (звёзд: 2)', 'Очистить весь файл логов a.log? Будет удалено строк: 2. Действие необратимо.',
+    ]);
+  });
+
   it('the Turkish My Work catalog covers the same strings as the Chinese catalog, plus the viewer words it alone serves', () => {
     // Turkish has only My Work's catalog (src/ui/i18n/core.ts), which the viewer reads too: it keeps the viewer's words My
     // Work no longer uses (design pass Phase 8 removed My Work's last "Open"; SessionCardMenu still shows it).
