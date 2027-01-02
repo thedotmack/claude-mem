@@ -63,7 +63,7 @@ const SAMPLES: Record<string, Sample[]> = {
     // Cut before its END line.
     { text: '-----BEGIN PRIVATE KEY-----\n' + rep('K', 64), secret: rep('K', 64) },
   ],
-  stripe_key: [{ text: 'sk_live_' + rep('S', 24) }, { text: 'whsec_' + rep('W', 32) }],
+  stripe_key: [{ text: 'sk_live_' + rep('S', 24) }, { text: 'whsec_' + rep('W', 32) }, { text: 'wh' + 'sec_' + rep('w', 8) + '+' + rep('S', 12) + '/' + rep('v', 21) + '=' }],
   shippo_token: [{ text: 'ship' + 'po_live_' + rep('a', 40) }, { text: 'ship' + 'po_test_' + rep('B', 40) }],
   square_token: [{ text: 'EAAA' + rep('q', 60) }, { text: 'sq0atp-' + rep('a', 22) }, { text: 'sq0csp-' + rep('c', 43) }],
   google_api_key: [{ text: 'AIza' + rep('g', 35) }, { text: 'AQ.Ab8RN6' + rep('g', 44) }],
