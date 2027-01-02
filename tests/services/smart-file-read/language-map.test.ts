@@ -27,6 +27,12 @@ describe('language-map', () => {
     expect(detectLanguage('CHANGELOG.markdown')).toBe('markdown');
   });
 
+  it('maps CUDA sources and headers to C++', () => {
+    expect(detectLanguage('kernels/vectorAdd.cu')).toBe('cpp');
+    expect(detectLanguage('kernels/vectorAdd.cuh')).toBe('cpp');
+    expect(detectLanguage('kernels/VECTORADD.CU')).toBe('cpp');
+  });
+
   it('answers unknown for an extension it has no grammar for', () => {
     expect(detectLanguage('/repo/package.json')).toBe('unknown');
     expect(detectLanguage('/repo/Makefile')).toBe('unknown');

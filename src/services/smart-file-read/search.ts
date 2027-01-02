@@ -15,7 +15,7 @@ const CODE_EXTENSIONS = new Set([
   ".java",
   ".cs",
   ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh", ".hxx",
-  ".inl", ".ipp", ".tpp", ".ino",
+  ".inl", ".ipp", ".tpp", ".ino", ".cu", ".cuh",
   ".swift",
   ".kt", ".kts",
   ".php",
