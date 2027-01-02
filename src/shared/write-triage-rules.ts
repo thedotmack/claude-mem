@@ -239,6 +239,8 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'podman': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'podman-compose': return /^(up|down|build|run|rm|start|stop|restart|pull|push)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
