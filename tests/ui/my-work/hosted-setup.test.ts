@@ -1256,6 +1256,24 @@ describe('Finish Setup Wave 2B cards', () => {
     // Never leak tokens and preserve at most 1 navy primary button.
     expect(html).not.toContain('cm_pro_');
     expect(navyButtons(html).length).toBeLessThanOrEqual(1);
+    // Because copilot-vscode had skipped_jsonc, Connect now stays visible for retry.
+    expect(html).toContain('Connect now');
+
+    // When all checked detected agents are connected, Connect now disappears (true 0-click).
+    const allConnectedHtml = app.renderFinishSetup({
+      branch: 'go',
+      hasMcpToken: true,
+      teambrainSeat: false,
+      detectedCodingAgents: detected.slice(0, 2),
+      onConnectRemoteAgents: () => {},
+      remoteConnectResults: [
+        { id: 'claude-code', status: 'connected', path: '/Users/me/.claude.json' },
+        { id: 'cursor', status: 'updated', path: '/Users/me/.cursor/mcp.json' },
+      ],
+    });
+    expect(allConnectedHtml).not.toContain('Connect now');
+    expect(allConnectedHtml).toContain('Connected');
+    expect(allConnectedHtml).toContain('Updated');
   });
 
   it('hides auto-connect card for TeamBrain seats and links to TeamBrain OAuth connect', () => {

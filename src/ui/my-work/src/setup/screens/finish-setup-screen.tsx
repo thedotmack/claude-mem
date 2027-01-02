@@ -1,5 +1,5 @@
 import { AlertTriangleIcon, ArrowRightIcon, CheckIcon, ExternalLinkIcon, InfoIcon } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { CMEM_ACCOUNT_URL } from '../../../../../shared/setup-funnel.ts'
 import {
@@ -175,6 +175,13 @@ function AutoConnectCodingAgentsCard({
 }) {
   const { t } = useI18n()
   const receiptById = new Map((results ?? []).map((r) => [r.id, r]))
+  const allCheckedConnected =
+    checkedIds.length > 0 &&
+    checkedIds.every((id) => {
+      const r = receiptById.get(id)
+      return r?.status === 'connected' || r?.status === 'updated' || r?.status === 'preserved_custom'
+    })
+  const showConnectButton = Boolean(connectError) || (!allCheckedConnected && !connecting)
   return (
     <section className="finish-auto-connect" aria-labelledby="auto-connect-title">
       <label className="finish-auto-connect-master">
@@ -238,17 +245,22 @@ function AutoConnectCodingAgentsCard({
         })}
       </ul>
       {connectError && <SetupError title={t('Couldn’t connect your coding agents.')} failure={connectError} />}
-      <div className="finish-auto-connect-actions">
-        <SetupButton
-          look="outline"
-          busy={connecting}
-          busyLabel={t('Connecting…')}
-          aria-disabled={checkedIds.length === 0 || connecting || undefined}
-          onClick={onConnectNow}
-        >
-          {t('Connect now')}
-        </SetupButton>
-      </div>
+      {connecting && (
+        <p className="finish-auto-connect-status" role="status">{t('Connecting…')}</p>
+      )}
+      {showConnectButton && (
+        <div className="finish-auto-connect-actions">
+          <SetupButton
+            look="outline"
+            busy={connecting}
+            busyLabel={t('Connecting…')}
+            aria-disabled={checkedIds.length === 0 || connecting || undefined}
+            onClick={onConnectNow}
+          >
+            {t('Connect now')}
+          </SetupButton>
+        </div>
+      )}
     </section>
   )
 }
@@ -319,6 +331,33 @@ export function FinishSetupScreen({
   const showAutoConnect = branch === 'go' && hasMcpToken && !teambrainSeat && detectedCodingAgents.length > 0
   const showTeamBrainOAuth = branch === 'go' && teambrainSeat
   const allRemoteChecked = checkedRemoteAgents.length > 0
+  const autoTriggeredKeyRef = useRef<string | null>(null)
+
+  // True 0-click auto-connect on arrival for personal Cloud Sync when detected local agents are ready.
+  useEffect(() => {
+    if (
+      showAutoConnect &&
+      !remoteSelectionEdited &&
+      !remoteConnectResults &&
+      !remoteConnecting &&
+      !remoteConnectError &&
+      checkedRemoteAgents.length > 0 &&
+      onConnectRemoteAgents &&
+      autoTriggeredKeyRef.current !== detectedKey
+    ) {
+      autoTriggeredKeyRef.current = detectedKey
+      void onConnectRemoteAgents(checkedRemoteAgents)
+    }
+  }, [
+    showAutoConnect,
+    remoteSelectionEdited,
+    remoteConnectResults,
+    remoteConnecting,
+    remoteConnectError,
+    checkedRemoteAgents,
+    detectedKey,
+    onConnectRemoteAgents,
+  ])
 
   const toggleAllRemote = (checked: boolean) => {
     setRemoteSelectionEdited(true)
