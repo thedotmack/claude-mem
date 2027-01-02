@@ -205,6 +205,20 @@ const CURL_COOKIE_REGEX = new RegExp([
   String.raw`(?<=${FLAG_B}${OPTION_GAP}{0,8}|${COOKIE_LONG_OPTION})(?=[^\s=;"'\\<$^])(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)${UNQUOTED_COOKIE_CHAR}{4,}`,
 ].join('|'), 'g');
 
+// The password in `curl -u name:password` (also `--user`, `--proxy-user`, `-U`, and
+// `-u` at the end of combined flags: `-sSu`). The option has to be in the curl
+// command itself, since `docker run -u 1000:1000` uses the same letter: the search
+// back goes over whole quoted strings and continued lines and stops at an unquoted
+// `;`, `|`, `&` or line break. `name:$PASSWORD` names a variable and is kept.
+const CURL_CONTINUED_LINE = String.raw`\\{3}(?:r\\)?n|\\\r?\n`;
+const CURL_USER_OPTION = String.raw`\bcurl\b(?:${CURL_CONTINUED_LINE}|[^'"|;&\n\\]|\\(?![nr\r\n])|"[^"]{0,2000}"|'[^']{0,2000}'){0,400}[\s'"nt](?:-[fsSLkvigGINnqaOjJRl#0-9]{0,8}[uU]|--(?:proxy-)?user(?:=|(?=[\s\\])))(?:[ \t]|${CURL_CONTINUED_LINE}){0,8}`;
+const CURL_USER_NAME = String.raw`[^\s:"'/<]{0,100}:`;
+const CURL_USER_PASSWORD_REGEX = new RegExp([
+  String.raw`(?<=${CURL_USER_OPTION}\\{0,3}"${CURL_USER_NAME})(?![$<{%])[^"\\\r\n<]{1,256}`,
+  String.raw`(?<=${CURL_USER_OPTION}'${CURL_USER_NAME})(?![$<{%])[^'\r\n<]{1,256}(?=')`,
+  String.raw`(?<=${CURL_USER_OPTION}${CURL_USER_NAME})(?![$<{%])[^\s"'\\;|&<>]{1,256}`,
+].join('|'), 'g');
+
 const PREFILTER_COOKIE = /cookie/i;
 const PREFILTER_CURL_COOKIE = /curl|--cookie/i;
 const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
@@ -340,6 +354,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
   chat_webhook: (t) => /hooks\.zapier\.com|feishu\.cn|larksuite\.com|chat\.googleapis\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com/i.test(t),
   discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
+  curl_user_password: (t) => t.includes('curl'),
   claude_mem_key: (t) => t.includes('cmem_') || t.includes('cm_pro_'),
   generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
   generic_token: (t) => PREFILTER_GENERIC_TOKEN.test(t),
@@ -812,6 +827,8 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // claude-mem's own credentials: server API keys (`cmem_` + 43 base64url
   // chars, server-bootstrap.ts createRawApiKey) and cmem.ai Pro memory keys.
   { name: 'claude_mem_key',  regex: /\bcmem_[A-Za-z0-9_-]{32,}|\bcm_pro_[A-Za-z0-9_-]{8,}/g },
+  // After the vendor patterns, so an API key given as the password keeps its own marker.
+  { name: 'curl_user_password', regex: CURL_USER_PASSWORD_REGEX },
 ].map(matchAfterEscapedWhitespace);
 
 // Generic, lower-confidence built-ins (issue #4745): credentials that carry no

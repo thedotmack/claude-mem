@@ -155,6 +155,10 @@ const SAMPLES: Record<string, Sample[]> = {
   chat_webhook: [{ text: 'https://hooks.zapier.com/hooks/catch/1234567/abc12de/', secret: 'abc12de' }, { text: 'https://open.feishu.cn/open-apis/bot/v2/hook/' + rep('f', 36), secret: rep('f', 36) }],
   slack_webhook: [{ text: 'https://hooks.slack.com/services/T0000000/B0000000/' + rep('K', 24), secret: rep('K', 24) }],
   discord_webhook: [{ text: 'https://discord.com/api/webhooks/12345678901234567/' + rep('C', 60), secret: rep('C', 60) }],
+  curl_user_password: [
+    { text: 'curl -su admin:hunter2parity https://ci.example.com/job/app', secret: 'hunter2parity' },
+    { text: `curl "https://ci.example.com/?a=1&b=2" \\\n  --user "admin:hunter 3 parity"`, secret: 'hunter 3 parity' },
+  ],
   claude_mem_key: [{ text: 'cmem_' + rep('M', 32) }, { text: 'cm_pro_' + rep('m', 16) }],
 };
 

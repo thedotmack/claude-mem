@@ -421,6 +421,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)[0-9a-f]{32}-us[0-9]{1,2}(?![\w-])/g, // Mailchimp API keys
   /(?<=\\[nrt]|\b)cmem_[A-Za-z0-9_-]{32,}(?!\w)/g,                              // claude-mem server API keys
   /(?<=\\[nrt]|\b)cm_pro_[A-Za-z0-9_-]{8,}(?!\w)/g,                             // claude-mem Pro memory keys
+  /(?<=(?:(?<=\\[nrt])|\b)curl\b(?:\\{3}(?:r\\)?n|\\\r?\n|[^'"|;&\n\\]|\\(?![nr\r\n])|"[^"]{0,2000}"|'[^']{0,2000}'){0,400}[\s'"nt](?:-[fsSLkvigGINnqaOjJRl#0-9]{0,8}[uU]|--(?:proxy-)?user(?:=|(?=[\s\\])))(?:[ \t]|\\{3}(?:r\\)?n|\\\r?\n){0,8}\\{0,3}"[^\s:"'/<]{0,100}:)(?![$<{%])[^"\\\r\n<]{1,256}|(?<=(?:(?<=\\[nrt])|\b)curl\b(?:\\{3}(?:r\\)?n|\\\r?\n|[^'"|;&\n\\]|\\(?![nr\r\n])|"[^"]{0,2000}"|'[^']{0,2000}'){0,400}[\s'"nt](?:-[fsSLkvigGINnqaOjJRl#0-9]{0,8}[uU]|--(?:proxy-)?user(?:=|(?=[\s\\])))(?:[ \t]|\\{3}(?:r\\)?n|\\\r?\n){0,8}'[^\s:"'/<]{0,100}:)(?![$<{%])[^'\r\n<]{1,256}(?=')|(?<=(?:(?<=\\[nrt])|\b)curl\b(?:\\{3}(?:r\\)?n|\\\r?\n|[^'"|;&\n\\]|\\(?![nr\r\n])|"[^"]{0,2000}"|'[^']{0,2000}'){0,400}[\s'"nt](?:-[fsSLkvigGINnqaOjJRl#0-9]{0,8}[uU]|--(?:proxy-)?user(?:=|(?=[\s\\])))(?:[ \t]|\\{3}(?:r\\)?n|\\\r?\n){0,8}[^\s:"'/<]{0,100}:)(?![$<{%])[^\s"'\\;|&<>]{1,256}/g, // the password in curl -u name:password
   // Incoming webhook URLs carry their secret in the path, so only the last
   // segment is replaced and the host plus workspace/channel ids stay readable.
   // The host must start the URL's host part, so a path that merely contains the

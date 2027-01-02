@@ -2401,6 +2401,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'slack_webhook', input: 'https://HOOKS.SLACK.COM/services/T12345678/B12345678/' + 'a'.repeat(24) },
     { name: 'chat_webhook', input: 'https://hooks.zapier.com/hooks/catch/1234567/abc12de/' },
     { name: 'discord_webhook', input: 'https://PTB.DISCORDAPP.COM/api/webhooks/123456789012345678/' + 'a'.repeat(64) },
+    { name: 'curl_user_password', input: 'curl -u admin:hunter2secret https://example.com' },
     { name: 'claude_mem_key', input: 'cmem_' + 'a'.repeat(32) + ' cm_pro_' + 'b'.repeat(12) },
     { name: 'generic_password', input: 'DB_PASSWORD=supersecret99 MYSQL_PWD=othersecret99', generic: true },
     { name: 'generic_token', input: 'MY_API_KEY=abcdefgh1234 --api-key=ijklmnop5678', generic: true },
