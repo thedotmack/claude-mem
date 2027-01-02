@@ -189,10 +189,13 @@ function mutatingSegment(words: string[], depth: number): boolean {
   let i = 0;
   while (i < words.length) {
     const w = words[i];
-    if (/^(?:\w+=|(?:if|then|elif|else|do|while|until|!|command|time|nohup|exec|npx|bunx)$)/.test(w)) {
+    if (/^(?:\w+=|(?:if|then|elif|else|do|while|until|!|command|time|nohup|exec)$)/.test(w)) {
       i++;
     } else if (w === 'sudo') {
       i = skipFlaggedWrapper(words, i + 1, /^-[ugChprt]$/);
+    } else if (w === 'npx' || w === 'bunx') {
+      // `npx --yes prisma migrate`, `npx -p prisma prisma migrate`
+      i = skipFlaggedWrapper(words, i + 1, /^-(?:p|-package|w|-workspace)$/);
     } else if (w === 'env') {
       i = skipFlaggedWrapper(words, i + 1, /^-[uCS]$/, true);
     } else if (w === 'timeout') {
@@ -238,7 +241,13 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'curl': return mutatingCurl(args);
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
-    case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'docker':
+      if (args[0] === 'exec') {
+        // After the options comes the container, then the command it runs.
+        const inner = args.slice(skipFlaggedWrapper(args, 1, /^-[euw]$|^--(?:env|env-file|user|workdir|detach-keys)$/) + 1);
+        return inner.length > 0 && (depth >= 2 || mutatingSegment(inner, depth + 1));
+      }
+      return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
