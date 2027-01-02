@@ -248,7 +248,8 @@ export function parseNetstatListeningPids(netstatOutput: string, port: number): 
     const fields = line.split(/\s+/);
     const localAddress = fields[1];
     if (!localAddress?.endsWith(addressSuffix)) continue;
-    if (fields[3] !== 'LISTENING') continue;
+    // Windows translates the state (ABHÖREN in German). Only a listener has no peer, port 0.
+    if (!fields[2]?.endsWith(':0')) continue;
     const pid = Number.parseInt(fields[4] ?? '', 10);
     if (Number.isInteger(pid) && pid > 0) pids.add(pid);
   }

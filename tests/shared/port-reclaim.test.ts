@@ -36,6 +36,18 @@ describe('parseNetstatListeningPids', () => {
     expect(owners).toEqual([57824]);
   });
 
+  it('finds the owner when Windows prints the state in another language', () => {
+    const german = [
+      'Aktive Verbindungen',
+      '',
+      '  Proto  Lokale Adresse         Remoteadresse          Status           PID',
+      '  TCP    127.0.0.1:37777        0.0.0.0:0              ABHÖREN         57824',
+      '  TCP    127.0.0.1:37777        127.0.0.1:54321        HERGESTELLT     9999',
+      '  TCP    127.0.0.1:54321        127.0.0.1:37777        HERGESTELLT     8888',
+    ].join('\r\n');
+    expect(parseNetstatListeningPids(german, 37777)).toEqual([57824]);
+  });
+
   it('returns an empty list when nothing listens on the port', () => {
     expect(parseNetstatListeningPids(SAMPLE_NETSTAT, 39999)).toEqual([]);
     expect(parseNetstatListeningPids('', 37777)).toEqual([]);
