@@ -243,6 +243,10 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
+    case 'pod': return /^(?:install|update|deploy|setup)\b/.test(args[0])
+      || (args[0] === 'repo' && args[1] === 'push')
+      || (args[0] === 'trunk' && args[1] === 'push');
+    case 'swift': return args[0] === 'package' && /^(?:resolve|update|reset|regenerate-xcodeproj)\b/.test(args[1]);
     case 'kubectl':
     case 'helm':
     case 'terraform':
