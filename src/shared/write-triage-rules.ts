@@ -82,7 +82,7 @@ const FILE_WRITES = new Set([
 const DEPLOY_WRITES: Record<string, RegExp> = {
   kubectl: /^(?:apply|create|delete|edit|patch|replace|scale|autoscale|set|expose|run|label|annotate|drain|cordon|uncordon|taint|cp|rollout (?:restart|undo|pause|resume))\b/,
   helm: /^(?:install|upgrade|uninstall|rollback)\b/,
-  terraform: /^(?:apply|destroy|import|init|taint|untaint|state (?:mv|rm|push))\b/,
+  terraform: /^(?:apply|destroy|import|init|taint|untaint|fmt|state (?:mv|rm|push))\b/,
   'docker-compose': /^(?:up|down|build|create|run|rm|start|stop|restart|pull|push)\b/,
 };
 DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
@@ -229,6 +229,23 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'git': return mutatingGit(args);
     case 'sed':
     case 'perl': return args.some(arg => /^(-[a-zA-Z]*i|--in-place(?:=|$))/.test(arg));
+    case 'gofmt':
+    case 'goimports': return args.some(arg => arg === '-w');
+    case 'clang-format': return args.includes('-i');
+    case 'rustfmt': return !args.some(arg => /^(?:-h|-V|--check|--help|--version)$/.test(arg))
+      && args.some(arg => !arg.startsWith('-'));
+    case 'eslint': return args.includes('--fix') && !args.some(arg => /^(?:-h|--help|--version|-v)$/.test(arg));
+    case 'prettier': return !args.some(arg => /^(?:-c|-l|--check|--list-different|-h|--help|-V|--version)$/.test(arg))
+      && args.some(arg => !arg.startsWith('-'));
+    case 'biome': return args.some(arg => /^(?:--write|--apply|--apply-unsafe|--apply-suggested)$/.test(arg))
+      && !args.some(arg => /^(?:-h|--help|--version)$/.test(arg));
+    case 'ruff':
+      if (args[0] === 'format') return !args.some(arg => /^(?:--check|--diff|-h|--help|-V|--version)$/.test(arg));
+      return args[0] === 'check' && args.some(arg => /^(?:--fix|--fix-only)$/.test(arg))
+        && !args.some(arg => arg === '--no-fix');
+    case 'black':
+    case 'isort': return !args.some(arg => /^(?:-c|-h|-V|--check|--check-only|--diff|--show|--show-config|--help|--version)$/.test(arg))
+      && args.some(arg => !arg.startsWith('-'));
     case 'awk':
     case 'gawk': return args.some((arg, j) => arg === '-i' && args[j + 1] === 'inplace');
     case 'tar': return args.some((arg, j) =>
@@ -248,7 +265,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'terraform':
     case 'tofu':
     case 'docker-compose':
-      return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
+      return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg) || arg === '-check')
         && DEPLOY_WRITES[exe].test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
     default: return false;
   }
