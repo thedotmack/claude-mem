@@ -2,23 +2,33 @@ import { describe, expect, it } from 'bun:test';
 import { afterTeamBrainSetup, refreshLoadedCodex, runTeamBrainCodex } from '../../src/npx-cli/commands/teambrain-codex.js';
 import { mkdtempSync, readdirSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const id = '00000000-0000-4000-8000-000000000001';
 const url = 'https://cmem.ai/api/mcp/workspaces/' + id + '/codex';
 const name = 'teambrain-' + id;
 const target = 'original-chat';
 const registration = { url, enabled_tools: ['teambrain_status'], scopes: ['read:memory'] };
-const connected = { name: 'existing_alias', httpUrl: url, tools: { teambrain_status: {} }, runtimeStatus: 'connected' };
+// Codex 0.174 reports the HTTP origin but omits the workspace path.
+const legacy = {
+  name: 'existing_alias', environmentId: null, pluginId: null, httpOrigin: 'https://cmem.ai',
+  runtimeStatus: 'connected', authStatus: 'oAuth', serverInfo: null, serverCapabilities: null, toolListMeta: null,
+  tools: { teambrain_status: { name: 'teambrain_status', inputSchema: { type: 'object' } } },
+  toolsError: null, resources: [], resourceTemplates: [],
+};
+const connected = { ...legacy, httpUrl: url };
+const project = resolve('fixture-project');
 
-function owner(servers: object, inventory: object[] = [connected]) {
+function owner(servers: object, inventory: object[] = [connected], projectServers = servers) {
   const calls: { method: string; params?: object }[] = [];
   async function request(method: string, params?: object) {
     calls.push({ method, params });
     switch (method) {
       case 'thread/loaded/list':
         return (params as {cursor?: string}).cursor ? { data: [target] } : { data: ['other'], nextCursor: 'next' };
+      case 'thread/read': return { thread: { id: target, cwd: project } };
       case 'config/read':
+        if ((params as {cwd?: string}).cwd === project) return { config: { mcp_servers: projectServers } };
         return { config: {mcp_servers: servers}, layers: [{name:{type:'user'}, version:'v1', config:{mcp_servers:servers}}] };
       case 'config/mcpServer/reload': return {};
       case 'config/batchWrite': return { status: 'ok' };
@@ -65,6 +75,40 @@ describe('TeamBrain setup on an existing Codex host', () => {
     const { calls, request } = owner({ existing_alias: registration });
     expect(await refreshLoadedCodex(request, id, 'not-loaded', true)).toContain('unconfirmed');
     expect(calls.every(c => c.method === 'thread/loaded/list')).toBe(true);
+  });
+
+  it('checks the thread project before accepting an origin-only status from Codex 0.174', async () => {
+    const { calls, request } = owner({ existing_alias: registration }, [legacy]);
+    const result = await refreshLoadedCodex(request, id, target);
+    expect(result).toContain('now lists');
+    expect(result).toContain('workspace is unverified');
+    expect(calls.slice(-2)).toEqual([
+      { method: 'thread/read', params: { threadId: target, includeTurns: false } },
+      { method: 'config/read', params: { cwd: project, excludeOrigins: true } },
+    ]);
+    const expired = owner({ existing_alias: registration }, [{
+      ...legacy, runtimeStatus: 'authenticationRequired', authStatus: 'unsupported', tools: {}, toolsError: 'expired',
+    }]);
+    expect(await refreshLoadedCodex(expired.request, id, target)).toContain('Approve read-only access');
+  });
+
+  it('rejects a matching origin when the project overrides or cannot confirm the workspace', async () => {
+    for (const override of [
+      {}, { existing_alias: { url: url.replace(id, '00000000-0000-4000-8000-000000000002') } },
+      { existing_alias: { url: url.replace('/codex', '/cursor') } },
+      { existing_alias: { ...registration, enabled: false } },
+      { existing_alias: registration, other: registration },
+    ]) {
+      const { request } = owner({ existing_alias: registration }, [legacy], override);
+      expect(await refreshLoadedCodex(request, id, target)).toContain('ambiguous');
+    }
+    for (const entry of [{...legacy, httpOrigin: null}, {...legacy, httpOrigin:'https://other.invalid'},
+      {...legacy, httpUrl: null}, {...legacy, httpUrl:url + '?different'}, {...legacy, name:'other'},
+      {...legacy, pluginId:'plugin'}, {...legacy, environmentId:'remote'}]) {
+      const { calls, request } = owner({ existing_alias: registration }, [entry]);
+      expect(await refreshLoadedCodex(request, id, target)).toContain('ambiguous');
+      expect(calls.some(c => c.method === 'thread/read')).toBe(false);
+    }
   });
 
   it('does not broaden project access, revive disabled entries, or repurpose other connections', async () => {

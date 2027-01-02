@@ -82,11 +82,37 @@ const missing = 'No matching Codex connection was found in this profile. A TeamB
 const conflict = 'The workspace connection is disabled, restricted or ambiguous. Kept your existing Codex settings.';
 const queued = 'Codex accepted the refresh for open chats. Send the read-only check in the chat you want to verify.';
 const ready = 'This chat now lists teambrain_status. Send the read-only check to verify workspace access.';
+const originOnly = 'This chat now lists teambrain_status. Codex reports only the host, so the workspace is unverified. Send the read-only check for the intended workspace in this chat.';
 
 type Server = { url?: string; enabled?: boolean; enabled_tools?: string[]; disabled_tools?: string[] };
 type Profile = { config: { mcp_servers?: Record<string, Server> }; layers?: Array<{
   name: { type: string; profile?: string | null }; version: string; config: { mcp_servers?: Record<string, Server> };
 }> };
+type Status = {
+  name: string; httpUrl?: string | null; httpOrigin?: string | null; runtimeStatus: string | null;
+  environmentId?: string | null; pluginId?: string | null; tools: object; toolsError?: string | null;
+};
+
+function allowsStatus(server: Server) {
+  return server.enabled !== false && !server.disabled_tools?.includes(tool)
+    && (!server.enabled_tools || server.enabled_tools.includes(tool));
+}
+
+// Codex 0.174 omits httpUrl. The origin alone cannot distinguish two teams.
+// Recheck the alias with project overrides after reload. A per-thread override
+// can still differ, so only the status call can verify workspace access.
+async function matchesConfiguration(request: Request, entry: Status, threadId: string, url: string) {
+  if (entry.httpUrl !== undefined) return entry.httpUrl === url;
+  if (entry.httpOrigin !== new URL(url).origin || entry.pluginId ||
+      (entry.environmentId && entry.environmentId !== 'local')) return false;
+  const { thread } = await request('thread/read', { threadId, includeTurns: false }) as {
+    thread: { id: string; cwd: string };
+  };
+  if (thread?.id !== threadId || !thread.cwd || !isAbsolute(thread.cwd)) return false;
+  const { config } = await request('config/read', { cwd: thread.cwd, excludeOrigins: true }) as Profile;
+  const matches = Object.entries(config.mcp_servers ?? {}).filter(([, server]) => server.url === url);
+  return matches.length === 1 && matches[0][0] === entry.name && allowsStatus(matches[0][1]);
+}
 
 async function hasLoadedChat(request: Request, threadId?: string) {
   let cursor: string | null = null;
@@ -109,9 +135,7 @@ export async function refreshLoadedCodex(request: Request, teamId: string, threa
   const matching = Object.entries(servers).filter(([, s]) => s.url === url);
   const name = matching[0]?.[0] ?? 'teambrain-' + teamId;
   if (matching.length) {
-    const server = matching[0][1];
-    if (matching.length !== 1 || server.enabled === false || server.disabled_tools?.includes(tool)
-      || (server.enabled_tools && !server.enabled_tools.includes(tool))) return conflict;
+    if (matching.length !== 1 || !allowsStatus(matching[0][1])) return conflict;
     await request('config/mcpServer/reload');
   } else {
     if (!add) return missing;
@@ -129,13 +153,19 @@ export async function refreshLoadedCodex(request: Request, teamId: string, threa
   }
   if (!threadId) return queued;
   for (let i = 0; i < 12; i++) {
-    const { data } = await request('mcpServerStatus/list', {
+    const { data, nextCursor } = await request('mcpServerStatus/list', {
       threadId, serverName: name, detail: 'toolsAndAuthOnly',
-    }) as { data: { name: string; httpUrl?: string; runtimeStatus: string; tools: object; toolsError?: string }[] };
+    }) as { data: Status[]; nextCursor?: string | null };
     const entry = data[0];
-    if (data.length > 1 || (entry && (entry.name !== name || entry.httpUrl !== url))) return conflict;
-    if (entry?.runtimeStatus === 'connected' && !entry.toolsError && Object.hasOwn(entry.tools, tool)) return ready;
-    if (entry?.runtimeStatus === 'authenticationRequired') return 'Approve read-only access in Codex, then check again in this chat.';
+    if (nextCursor || data.length > 1 || (entry && entry.name !== name)) return conflict;
+    if (entry?.runtimeStatus === 'authenticationRequired' ||
+        (entry?.runtimeStatus === 'connected' && !entry.toolsError && Object.hasOwn(entry.tools, tool))) {
+      if (!await matchesConfiguration(request, entry, threadId, url)) return conflict;
+      if (entry.runtimeStatus === 'authenticationRequired') {
+        return 'Approve read-only access in Codex only if the workspace matches, then check again in this chat.';
+      }
+      return entry.httpUrl === undefined ? originOnly : ready;
+    }
     await delay(200);
   }
   return unavailable;
@@ -163,5 +193,5 @@ export async function runTeamBrainCodex(args: string[]) {
   }
   const result = await refresh(teamId, flag === '--all-projects');
   console.log(result);
-  return result === ready || result === queued ? 0 : 1;
+  return result === ready || result === originOnly || result === queued ? 0 : 1;
 }
