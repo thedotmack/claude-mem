@@ -67,13 +67,14 @@ Edit `~/.claude-mem/settings.json`:
 }
 ```
 
-Alternatively, set the API key via environment variable:
+Alternatively, keep the key out of `settings.json` and put it on its own line in `~/.claude-mem/.env`. The observer does not use `GEMINI_API_KEY` from your shell:
 
 ```bash
-export GEMINI_API_KEY="your-api-key-here"
+# ~/.claude-mem/.env
+GEMINI_API_KEY=your-api-key-here
 ```
 
-The settings file takes precedence over the environment variable.
+A key in `settings.json` takes precedence over this file.
 
 ## Available Models
 
@@ -130,7 +131,7 @@ To keep capturing while Gemini is held, configure a [quota fallback](/usage/quot
 
 Either:
 - Set `CLAUDE_MEM_GEMINI_API_KEY` in `~/.claude-mem/settings.json`, or
-- Set the `GEMINI_API_KEY` environment variable
+- Set `GEMINI_API_KEY` in `~/.claude-mem/.env`
 
 ### Rate Limiting
 

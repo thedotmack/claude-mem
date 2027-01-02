@@ -136,13 +136,14 @@ Fallbacks are sent only to `openrouter.ai`. A custom
 `CLAUDE_MEM_OPENROUTER_BASE_URL` gateway speaks plain OpenAI, which has no
 `models` field, so it receives the **first** id and ignores the rest.
 
-Alternatively, set the API key via environment variable:
+Alternatively, keep the key out of `settings.json` and put it on its own line in `~/.claude-mem/.env`. The observer does not use `OPENROUTER_API_KEY` from your shell:
 
 ```bash
-export OPENROUTER_API_KEY="sk-or-v1-your-key-here"
+# ~/.claude-mem/.env
+OPENROUTER_API_KEY=sk-or-v1-your-key-here
 ```
 
-The settings file takes precedence over the environment variable.
+A key in `settings.json` takes precedence over this file.
 
 ### Custom OpenAI-compatible gateways
 
@@ -306,7 +307,7 @@ This enables:
 
 Either:
 - Set `CLAUDE_MEM_OPENROUTER_API_KEY` in `~/.claude-mem/settings.json`, or
-- Set the `OPENROUTER_API_KEY` environment variable
+- Set `OPENROUTER_API_KEY` in `~/.claude-mem/.env`
 
 ### Rate Limiting
 
