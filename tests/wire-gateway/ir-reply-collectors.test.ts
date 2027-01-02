@@ -188,6 +188,20 @@ describe('wire IR reply collectors: edge cases', () => {
     expect(reply).toMatchObject({ stop: 'tool', endedCleanly: true });
   });
 
+  it('Chat: a custom tool call keeps its name and input, streamed or whole, as Responses and the request reader write it', () => {
+    const chunks = [
+      { model: 'm', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_p', type: 'custom', custom: { name: 'apply_patch', input: '' } }] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, custom: { input: '*** Begin ' } }] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, custom: { input: 'Patch' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ];
+    const stream = chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const expected = [{ id: 'call_p', name: 'apply_patch', argsJson: '{"input":"*** Begin Patch"}' }];
+    expect(expectSameAtEverySplit('openai-chat', SSE, encoder.encode(stream)).toolCalls).toEqual(expected);
+    const whole = { model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_p', type: 'custom', custom: { name: 'apply_patch', input: '*** Begin Patch' } }] }, finish_reason: 'tool_calls' }] };
+    expect(collectWhole('openai-chat', JSON_TYPE, encoder.encode(JSON.stringify(whole))).toolCalls).toEqual(expected);
+  });
+
   it('Responses: deltas and done arguments, custom tool calls, sealed reasoning items, incomplete and failed', () => {
     const reasoningItem = '{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAA\\u003d"}';
     const events = [

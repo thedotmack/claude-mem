@@ -68,6 +68,8 @@ interface ToolCallInProgress {
   streamedArgs: string;
   /** Arguments as a done event gave them (Responses), when it did. */
   doneArgs?: string;
+  /** A Chat custom tool's free-text input, which is not JSON arguments. */
+  customInput?: string;
 }
 
 /** The fuller of a call's streamed and done arguments, valid JSON first (magpie pickArgs). */
@@ -134,7 +136,9 @@ class WireReplyAccumulator {
 
   finish(endedCleanly: boolean): WireReply {
     const toolCalls = [...this.toolCalls.values()].map(call => {
-      const args = pickArgs(call.streamedArgs, call.doneArgs).trim();
+      const args = call.customInput !== undefined
+        ? JSON.stringify({ input: call.customInput })
+        : pickArgs(call.streamedArgs, call.doneArgs).trim();
       return { id: call.id, name: call.name, argsJson: args === '' ? '{}' : args };
     });
     // A reply of tool calls that said "stop" is the client's to run (magpie collector.finish).
@@ -366,8 +370,10 @@ function openAiChatDecoder(): WireReplyDecoder {
             open = { key: `chat:${callCounter++}`, id: callId };
             callKeyByIndex.set(callIndex, open);
           }
-          const inProgress = accumulator.startToolCall(open.key, callId, asString(fn.name));
+          const custom = asRecord(call.custom);
+          const inProgress = accumulator.startToolCall(open.key, callId, asString(fn.name) || asString(custom.name));
           inProgress.streamedArgs += asString(fn.arguments);
+          if (call.custom) inProgress.customInput = (inProgress.customInput ?? '') + asString(custom.input);
         });
         if (typeof choice.finish_reason === 'string' && choice.finish_reason) accumulator.stop = chatStop(choice.finish_reason);
       }
@@ -387,8 +393,10 @@ function openAiChatDecoder(): WireReplyDecoder {
       asArray(message.tool_calls).forEach((rawCall, position) => {
         const call = asRecord(rawCall);
         const fn = asRecord(call.function);
-        const inProgress = accumulator.startToolCall(`chat:${position}`, asString(call.id), asString(fn.name));
+        const custom = asRecord(call.custom);
+        const inProgress = accumulator.startToolCall(`chat:${position}`, asString(call.id), asString(fn.name) || asString(custom.name));
         inProgress.streamedArgs = asString(fn.arguments);
+        if (call.custom) inProgress.customInput = asString(custom.input);
       });
       if (typeof choice.finish_reason === 'string' && choice.finish_reason) accumulator.stop = chatStop(choice.finish_reason);
       accumulator.mergeUsage(openAiChatUsage(completion.usage));
