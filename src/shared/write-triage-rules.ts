@@ -241,6 +241,10 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'supervisorctl':
+      // status, tail, pid, avail and version read; these verbs change the
+      // running programs or the supervisor itself.
+      return args.some(arg => /^(?:start|stop|restart|reread|update|reload|add|remove|signal|shutdown|clear)$/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
