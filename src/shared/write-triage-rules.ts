@@ -90,10 +90,11 @@ const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubec
 
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
+  'snap', 'flatpak',
 ]);
 const PACKAGE_WRITES = new Set([
   'install', 'i', 'add', 'remove', 'rm', 'uninstall', 'update', 'upgrade', 'publish', 'init', 'ci',
-  'link', 'unlink', 'migrate', 'sync', 'require', 'get', 'lock',
+  'link', 'unlink', 'migrate', 'sync', 'require', 'get', 'lock', 'refresh', 'revert', 'switch', 'remote-add', 'remote-delete',
 ]);
 
 function mutatingGit(args: string[]): boolean {
