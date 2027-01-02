@@ -235,6 +235,8 @@ const importSchema = z.object({
   summaries: z.array(z.preprocess(jsonStringifyFields(SUMMARY_JSON_FIELDS), z.unknown())).optional(),
   observations: z.array(z.preprocess(jsonStringifyFields(OBSERVATION_JSON_FIELDS), z.unknown())).optional(),
   prompts: z.array(z.unknown()).optional(),
+  // Local [older, newer] ids a multi-request import links once both rows are in.
+  supersededObservations: z.array(z.tuple([z.number().int(), z.number().int()])).optional(),
 }).passthrough();
 
 // Per-row checks for /api/import: the columns each table requires (NOT NULL,
@@ -1120,7 +1122,7 @@ export class DataRoutes extends BaseRouteHandler {
       res.status(403).json({ error: 'Imports from a different localhost origin are not allowed' });
       return;
     }
-    const { sessions, summaries, observations, prompts } = req.body;
+    const { sessions, summaries, observations, prompts, supersededObservations } = req.body;
 
     const stats = {
       sessionsImported: 0,
@@ -1214,10 +1216,14 @@ export class DataRoutes extends BaseRouteHandler {
       }
     });
 
+    // An export names a replacement by the source's row id.
+    const observationIds = new Map<number, { id: number; imported: boolean }>();
+    const supersedes: Array<[older: number, newer: number]> = supersededObservations ?? [];
     if (Array.isArray(observations)) {
       importEachRow('observations', observations, (obs) => {
         const observation = remapImportedMemorySession(obs);
         const result = store.importObservation(observation);
+        if (typeof obs.id === 'number') observationIds.set(obs.id, result);
         if (result.imported) {
           stats.observationsImported++;
         } else {
@@ -1225,6 +1231,14 @@ export class DataRoutes extends BaseRouteHandler {
         }
       });
     }
+
+    // Only for rows this import created: a local row may have been restored since.
+    for (const obs of observations ?? []) {
+      const older = observationIds.get(obs?.id);
+      const newer = observationIds.get(obs?.superseded_by);
+      if (older?.imported && newer) supersedes.push([older.id, newer.id]);
+    }
+    for (const [older, newer] of supersedes) store.restoreImportedSupersede(older, newer);
 
     importEachRow('prompts', prompts, (prompt) => {
       if (promptHasRejectedParent(prompt, rejectedParents.contentSessionPlatforms)) throw new Error(REJECTED_PARENT_REASON);
@@ -1295,6 +1309,7 @@ export class DataRoutes extends BaseRouteHandler {
         rejectedContentSessionIds: [...rejectedParents.contentSessionPlatforms]
           .map(([contentSessionId, platforms]) => [contentSessionId, [...platforms]]),
       },
+      observationIdentities: [...observationIds].map(([sourceId, { id, imported }]) => [sourceId, id, imported]),
     });
   });
 

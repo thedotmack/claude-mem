@@ -48,6 +48,7 @@ async function importExportRows(baseUrl: string, payload: Record<ImportKind, any
   const rejectedParents = new Set<string>();
   const rejectedContentPlatforms = new Map<string, Set<string>>();
   const contentIds = new Map<string, Array<{ id: number; platformSource: string }>>();
+  const observationIds = new Map<number, { id: number; imported: boolean }>();
   const hasRejectedParent = (kind: ImportKind, row: any): boolean => kind === 'prompts'
     ? promptHasRejectedParent(row, rejectedContentPlatforms)
     : kind !== 'sessions' && rejectedParents.has(row?.memory_session_id);
@@ -112,6 +113,7 @@ async function importExportRows(baseUrl: string, payload: Record<ImportKind, any
         (rejected[key] ??= []).push(...(entries as Array<{ index: number; reason: string }>)
           .map(row => ({ ...row, index: sourceIndexes[row.index] })));
       }
+      for (const [source, id, imported] of result.observationIdentities ?? []) observationIds.set(source, { id, imported });
       if (kind === 'sessions') {
         if (!result.sessionIdentities?.rejectedContentSessionIds) throw new Error('Update the worker before importing a file that requires multiple requests; it must return imported session identities.');
         for (const [source, local] of result.sessionIdentities.memorySessionIds) memoryIds.set(source, local);
@@ -127,6 +129,13 @@ async function importExportRows(baseUrl: string, payload: Record<ImportKind, any
     // Interleave local and worker rejections in the order of the export.
     rejected[kind]?.sort((a, b) => a.index - b.index);
   }
+  // A memory and the one that replaced it can land in different requests.
+  const supersededObservations = payload.observations.flatMap(row => {
+    const older = observationIds.get(row?.id);
+    const newer = observationIds.get(row?.superseded_by);
+    return older?.imported && newer ? [[older.id, newer.id]] : [];
+  });
+  if (supersededObservations.length > 0) await postImport(baseUrl, JSON.stringify({ supersededObservations }));
   return { stats, rejected };
 }
 
