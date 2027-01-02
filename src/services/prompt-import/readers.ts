@@ -8,8 +8,8 @@
  */
 
 import { Database } from 'bun:sqlite';
-import { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
-export { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
+import { isCodexInjected, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
+export { isCodexInjected, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
 import { stripUtf8Bom } from '../../shared/atomic-json.js';
 import { createHash } from 'crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync, type Dirent } from 'fs';
@@ -396,7 +396,7 @@ export function createCodexReader(): AgentPromptReader {
         if (record?.type !== 'response_item' || payload.role !== 'user') continue;
         const text = textOf(payload.content, ['input_text']).trim();
         const at = isoToEpochMs(record.timestamp);
-        if (!text || CODEX_INJECTED_PREFIXES.some(prefix => text.startsWith(prefix)) || at === null || at < sinceEpochMs) continue;
+        if (!text || isCodexInjected(text) || at === null || at < sinceEpochMs) continue;
         const sessionId = String(meta.id ?? basename(transcript.path).replace(/\.jsonl(?:\.zst)?$/, ''));
         const nativePromptId = typeof payload.id === 'string' && payload.id ? payload.id : fallbackId(String(meta.id), record.timestamp, text);
         const dedupeKey = fallbackId(sessionId, nativePromptId, String(at), text);

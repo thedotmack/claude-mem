@@ -1,4 +1,15 @@
-export const CODEX_INJECTED_PREFIXES = ['# AGENTS.md', '<environment_context', '<user_instructions', '<permissions', '<INSTRUCTIONS', '<turn_aborted'];
+export const CODEX_INJECTED_PREFIXES = ['# AGENTS.md', '<environment_context', '<user_instructions', '<permissions', '<INSTRUCTIONS', '<turn_aborted', '<recommended_plugins', '<external_codex_apps_open_page'];
+
+/** A message Codex sends as the user that holds no typed words: a scheduled automation's wake-up, a goal's
+ * "continue", a task from another thread. Only when it is the whole message. */
+const CODEX_AUTOMATED_MESSAGE = /^<(heartbeat|codex_internal_context|codex_delegation)[\s>][\s\S]*<\/\1>$/;
+
+/** Whether the importers of past chats leave a user text out. Live turns are different: an automation's
+ * wake-up starts a turn there, so codexRolloutItems only skips the prefixes. */
+export function isCodexInjected(text: string): boolean {
+  const trimmed = text.trim();
+  return CODEX_INJECTED_PREFIXES.some(prefix => trimmed.startsWith(prefix)) || CODEX_AUTOMATED_MESSAGE.test(trimmed);
+}
 
 /** Codex Desktop copies another agent's conversation into a rollout as turns with this id prefix, every record
  * stamped with the import time. Those messages were typed in the other agent, earlier, and its own reader

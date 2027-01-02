@@ -153,8 +153,10 @@ describe('Codex native Stop deliverables', () => {
     expect(extractTranscriptFileActivityFromJsonl([turn('my-turn'),user('<private>secret</private>')].join('\n'),options).writes).toEqual([]);
   });
   it('keeps injected instructions from changing the privacy scope, ignores imported turns and retains no inherited fork artifacts', () => {
-    const secret = [turn('my-turn'), user('<private>Make letters</private>'), user('<environment_context>context</environment_context>'), answer('[Letters](/tmp/letters.pdf)')];
-    expect(scan(secret)).toMatchObject({ promptSeen:true, privateTurn:true, writes:[] });
+    for (const injected of ['<environment_context>context</environment_context>', '<recommended_plugins>\nplugin list\n</recommended_plugins>', '<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>']) {
+      const secret = [turn('my-turn'), user('<private>Make letters</private>'), user(injected), answer('[Letters](/tmp/letters.pdf)')];
+      expect(scan(secret)).toMatchObject({ promptSeen:true, privateTurn:true, writes:[] });
+    }
     const imported = 'external-import-turn-001';
     expect(scan([turn(imported),user('Old work'),answer('[Old](/tmp/old.pdf)')],imported).writes).toEqual([]);
     const fork = [row('session_meta',{id:'child',forked_from_id:'parent'}),turn('my-turn'),user('Parent'),answer('[Old](/tmp/old.png)'),
