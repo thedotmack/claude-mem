@@ -865,6 +865,30 @@ class SettingsTest(unittest.TestCase):
                 config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
                 self.assertEqual(config.worker_base, "http://%s:39123" % reached)
 
+    def test_worker_url_overrides_host_and_port_and_keeps_the_token_rule(self):
+        remote = "worker.example.com"
+        for url, host, token_host, base, token in (
+                ("https://worker.example.com/", remote, "", "https://worker.example.com", ""),
+                ("https://worker.example.com", remote, remote, "https://worker.example.com", "secret"),
+                ("https://other.example.com", remote, remote, "https://other.example.com", ""),
+                ("http://127.0.0.1:39123", "127.0.0.1", "", "http://127.0.0.1:39123", "secret"),
+                # An SSH forward to another machine's worker.
+                ("http://127.0.0.1:39999", "127.0.0.1", "", "http://127.0.0.1:39999", ""),
+                # Unusable values never fall back to host and port.
+                ("http://worker.example.com", remote, remote, "invalid:", ""),
+                ("worker.example.com", remote, remote, "invalid:", "")):
+            with self.subTest(url=url, token_host=token_host):
+                directory = self.write_settings({
+                    "CLAUDE_MEM_WORKER_URL": url, "CLAUDE_MEM_WORKER_PORT": "39123", "CLAUDE_MEM_WORKER_HOST": host,
+                    "CLAUDE_MEM_LOCAL_API_TOKEN": "secret", "CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST": token_host})
+                config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
+                self.assertEqual((config.worker_base, config.worker_token), (base, token))
+
+    def test_an_unusable_worker_url_fails_softly(self):
+        transport = client_module.Transport(client_module.Config("invalid:"))
+        with self.assertRaises(client_module.RequestFailed):
+            transport.worker("POST", "/api/sessions/init", {})
+
     def test_default_port_matches_the_shared_fallback(self):
         directory = self.write_settings({})
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})

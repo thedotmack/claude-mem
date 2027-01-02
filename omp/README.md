@@ -41,10 +41,13 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
   `CLAUDE_MEM_SERVER_PROJECT_ID` (or their legacy `CLAUDE_MEM_SERVER_BETA_*`
   equivalents) are configured via environment or `settings.json`, the hook
   speaks `/v1` with `Authorization: Bearer <key>`. Otherwise it falls back to
-  the local worker (`CLAUDE_MEM_WORKER_PORT` / `CLAUDE_MEM_WORKER_HOST`, then
+  the worker at `CLAUDE_MEM_WORKER_URL`, or without one to the local worker
+  (`CLAUDE_MEM_WORKER_PORT` / `CLAUDE_MEM_WORKER_HOST`), each from the environment, then
   `settings.json` in `CLAUDE_MEM_DATA_DIR`, default `~/.claude-mem`, then the
-  per-user default port). A `CLAUDE_MEM_LOCAL_API_TOKEN` in `settings.json` is sent to a
-  worker on this machine, and to nothing else. Settings are re-read at every OMP session start and
+  per-user default port. A `CLAUDE_MEM_LOCAL_API_TOKEN` in `settings.json` is sent to a
+  worker on this machine, or to the https worker that
+  `CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST` and `CLAUDE_MEM_WORKER_HOST` both name, and to
+  nothing else. Settings are re-read at every OMP session start and
   session switch.
 - With the worker, the hook never names the project: each request carries the
   session's `cwd`, and the worker resolves the project key with the same resolver
