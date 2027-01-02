@@ -34,6 +34,8 @@ export const LANG_MAP: Record<string, string> = {
   ".ipp": "cpp",
   ".tpp": "cpp",
   ".ino": "cpp",
+  ".cu": "cpp",
+  ".cuh": "cpp",
   ".kt": "kotlin",
   ".kts": "kotlin",
   ".swift": "swift",
