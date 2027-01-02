@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, setSystemTime } from 'bun:test';
 import { setLocale, type Locale } from '../src/ui/i18n/core';
-import { clockTime, displayRecordedDate, displayTime, todayWords } from '../src/ui/my-work/src/lib/display-time';
+import { clockTime, displayRecordedDate, displayTime, periodWords, todayWords } from '../src/ui/my-work/src/lib/display-time';
 import { datedHeading, storyHeadingInReaderClock } from '../src/ui/my-work/src/live/build-story';
 import { joinNames } from '../src/ui/my-work/src/setup/format';
 import { formatDayLabel } from '../src/ui/viewer/utils/formatters';
@@ -35,6 +35,20 @@ describe('displayTime', () => {
   it('leaves English as written', () => {
     setLocale('en');
     expect(displayTime('Today 3:45 pm')).toBe('Today 3:45 pm');
+  });
+
+  it("says a saved month's first and last day in the reader's language", () => {
+    const months = ['Sep 18 – Oct 18', 'Dec 18, 2025 – Jan 17, 2026', 'Aug 18 – Sep 17, 2025', 'From Oct 19', '31 days to Oct 18'];
+    setLocale('en');
+    expect(months.map(periodWords)).toEqual(months);
+    setLocale('ko');
+    expect(months.map(periodWords)).toEqual(['9월 18일~10월 18일', '2025년 12월 18일~2026년 1월 17일', '2025년 8월 18일~9월 17일', '10월 19일부터', '10월 18일까지 31일']);
+    setLocale('fr');
+    expect(periodWords(months[0])).toBe('18 sept. – 18 oct.');
+    for (const locale of ['ru', 'ja', 'zh-CN', 'tr', 'pt-BR'] as const) {
+      setLocale(locale);
+      for (const month of months) expect(periodWords(month)).not.toMatch(/Jan |Aug|Sep |Oct|Dec|From|days/);
+    }
   });
 
   it('puts 오전/오후 before the time and localizes dates in Korean', () => {

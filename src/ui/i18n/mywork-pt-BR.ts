@@ -1182,6 +1182,8 @@ export const myworkPtBr: Record<string, string> = {
   "{count} unstarted asks": "{count} pedidos não iniciados",
   "Monthly history": "Histórico mensal",
   "Current period": "Período atual",
+  'From {date}': 'Desde {date}',
+  '{days} days to {date}': '{days} dias até {date}',
   "The saved release history and the work still open.": "O histórico de versões salvo e o trabalho ainda em aberto.",
   "From the saved recap": "Do resumo salvo",
   "Latest entries": "Entradas mais recentes",

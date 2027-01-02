@@ -1215,6 +1215,8 @@ export const myworkFr: Record<string, string> = {
   "{count} unstarted asks": "{count} demandes non commencées",
   "Monthly history": "Historique mensuel",
   "Current period": "Période en cours",
+  'From {date}': 'Depuis le {date}',
+  '{days} days to {date}': '{days} jours jusqu’au {date}',
   "The saved release history and the work still open.": "L’historique des versions enregistré et le travail encore ouvert.",
   "From the saved recap": "D’après le récapitulatif enregistré",
   "Latest entries": "Dernières entrées",

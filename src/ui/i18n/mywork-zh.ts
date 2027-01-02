@@ -1213,6 +1213,8 @@ export const myworkZh: Record<string, string> = {
   "{count} unstarted asks": "{count} 个未开始的要求",
   "Monthly history": "按月历史",
   "Current period": "当前周期",
+  'From {date}': '{date}起',
+  '{days} days to {date}': '截至 {date} 的 {days} 天',
   "The saved release history and the work still open.": "已保存的发布历史，以及仍在进行的工作。",
   "From the saved recap": "来自已保存的回顾",
   "Latest entries": "最新条目",
