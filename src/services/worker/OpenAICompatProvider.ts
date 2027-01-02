@@ -1059,7 +1059,7 @@ function mapEndpointModel(endpoint: OpenAICompatSessionEndpoint | undefined, id:
  * The host's observer and summary models, endpoint-ready (#6485).
  *
  * Read only when the operator opted in and the caller supplied host options.
- * Status, availability and wrap-up callers pass none and keep the pinned
+ * Status and availability callers pass none and keep the pinned
  * config. The shared diagnosis reads only model, smallModel and provider; no
  * tool, plugin, MCP or permission setting crosses into the worker. The fourth
  * parameter only words the diagnosis line; it never changes which id wins.
@@ -1561,11 +1561,12 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
    * summary id, and, when the session id is refused, the fallback id it names;
    * it is never a source of availability or credentials.
    *
-   * Only model and endpoint fields are touched. Init, availability, wrap-up,
-   * WorkView and api-agent resolve without host options and keep the pinned
-   * config.
+   * Only model and endpoint fields are touched. Init, availability, WorkView
+   * and api-agent resolve without host options and keep the pinned config.
    */
-  protected override configForSession(session: ActiveSession, host?: OpenAICompatHostOptions): OpenAICompatConfig {
+  protected override configForSession(
+    session: ActiveSession, host?: OpenAICompatHostOptions, pinned = () => this.getConfig(),
+  ): OpenAICompatConfig {
     if (host?.cwd) {
       lastSessionHostCwd.set(session, host.cwd);
     }
@@ -1591,7 +1592,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         ? resolveOpenAICompatConfig(paths.settings(), host, mapped)
         : mapped
           ? resolveOpenAICompatConfig(paths.settings(), undefined, mapped)
-          : this.getConfig();
+          : pinned();
     let config = resolveFor(endpoint);
     // A mapped endpoint that refused this provider's key or allowance stays set
     // aside: the session goes back to the pinned endpoint, as if unmapped.
@@ -1691,6 +1692,19 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       ...(config.defaultDisabled ? { defaultDisabled: false } : {}),
       ...(config.explicitModelRefused ? { explicitModelRefused: false } : {}),
     });
+  }
+
+  /**
+   * The live session's own endpoint and model, or the failover target that stands in for them, always as a pair.
+   * The model of its last turn may belong to another endpoint: failover can have switched since.
+   */
+  protected override standaloneConfig(sessionDbId: number): OpenAICompatConfig {
+    const session = this.sessionManager.getSession(sessionDbId);
+    if (!session) return this.getConfig();
+    const own = this.configForSession(
+      session, { cwd: lastSessionHostCwd.get(session) }, () => resolveOpenAICompatConfig(paths.settings()),
+    );
+    return selectFailoverTarget(own, SettingsDefaultsManager.loadFromFile(paths.settings()), keyPoolIdFor, isModelRefused);
   }
 
   /** Same-context events per turn; the base class owns the claim/append loop. */

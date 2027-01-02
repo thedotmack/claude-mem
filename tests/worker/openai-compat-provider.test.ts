@@ -3247,7 +3247,7 @@ describe('Telegram wrap-ups on the openai-compatible provider', () => {
   });
 
   it('formats a wrap-up on a keyless local endpoint', async () => {
-    const provider = new OpenAICompatProvider({} as never, {} as never);
+    const provider = new OpenAICompatProvider({} as never, { getSession: () => undefined } as never);
     const config = {
       apiKey: '', apiKeys: [], model: 'llama3', requiresApiKey: false,
       apiUrl: 'http://localhost:11434/v1/chat/completions', preset: resolveOpenAICompatPreset('ollama'),

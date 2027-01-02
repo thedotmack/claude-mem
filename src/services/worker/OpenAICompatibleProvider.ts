@@ -327,17 +327,23 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     return resolveSummaryTierModel(config.model, settings, config.summaryModel);
   }
 
+  /** The config of a request outside the session's own turns: a wrap-up or a conversation observation. */
+  protected standaloneConfig(_sessionDbId: number, activeModelId?: string): TConfig {
+    const config = this.getConfig();
+    return { ...config, model: activeModelId ?? config.model };
+  }
+
   /** Format a stored summary through this provider's normal summary-model query path. */
   async formatTelegramWrapup(
     input: TelegramWrapupFormatterInput,
     activeModelId?: string,
   ): Promise<string> {
-    const config = this.getConfig();
+    const config = this.standaloneConfig(input.sessionDbId, activeModelId);
     if (!config.apiKey && this.requiresApiKey(config)) {
       throw this.missingApiKeyError();
     }
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    const model = this.resolveSummaryModel({ ...config, model: activeModelId ?? config.model }, settings);
+    const model = this.resolveSummaryModel(config, settings);
     const summaryConfig = { ...config, model, plainText: true };
     const result = await this.query(
       [{ role: 'user', content: buildTelegramWrapupPrompt(input.summaryText) }],
@@ -364,15 +370,12 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     input: ConversationObserverInput,
     activeModelId?: string,
   ): Promise<ConversationObserverReply> {
-    // The live session's endpoint and model map, so TITANS reaches the same
-    // endpoint as the session's own observer.
-    const session = this.sessionManager.getSession(input.sessionDbId);
-    const config = session ? this.configForSession(session) : this.getConfig();
+    const config = this.standaloneConfig(input.sessionDbId, activeModelId);
     if (!config.apiKey && this.requiresApiKey(config)) {
       throw this.missingApiKeyError();
     }
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    const model = this.resolveSummaryModel({ ...config, model: activeModelId ?? config.model }, settings);
+    const model = this.resolveSummaryModel(config, settings);
     const label: ObserverRequestLabel = {
       kind: input.purpose ?? 'conversation_observation', sessionId: anonymousSessionId(input.contentSessionId),
     };
