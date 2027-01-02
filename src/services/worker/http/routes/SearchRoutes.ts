@@ -12,7 +12,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { DATE_ONLY_PATTERN } from '../../../../shared/local-date-bound.js';
-import { assertDateOrder, resolveDateBound, wholePeriodDay } from '../../../../shared/date-bounds.js';
+import { assertDateOrder, isCalendarDatePrefix, resolveDateBound, wholePeriodDay } from '../../../../shared/date-bounds.js';
 import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
@@ -1720,9 +1720,7 @@ export class SearchRoutes extends BaseRouteHandler {
         if (typeof value !== 'string') {
           throw new AppError(`${key} must be a single date string`, 400, 'INVALID_DATE');
         }
-        // Only assume a shared calendar on direct loopback requests.
-        const localDay = DATE_ONLY_PATTERN.test(wholePeriodDay(value.trim(), boundary)) && req.socket && isLocalhost(req)
-          && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req);
+        const localDay = DATE_ONLY_PATTERN.test(wholePeriodDay(value.trim(), boundary)) && SearchRoutes.sharesWorkerCalendar(req);
         const epoch = resolveDateBound(value, boundary, localDay ? 'local' : 'utc');
         // Pass the same explicit timestamps as the viewer to every search path.
         if (localDay) searchArgs[key] = new Date(epoch).toISOString();
@@ -1730,6 +1728,17 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     }
     assertDateOrder(bounds.start, bounds.end);
+    // A timeline can start from a day too. Four digits alone are an observation ID there, and
+    // an impossible day is left for the timeline's own message.
+    const anchor = typeof searchArgs.anchor === 'string' ? searchArgs.anchor.trim() : '';
+    if (/^\d{4}-\d{2}(-\d{2})?$/.test(anchor) && isCalendarDatePrefix(anchor) && SearchRoutes.sharesWorkerCalendar(req)) {
+      searchArgs.anchor = new Date(resolveDateBound(anchor, 'start', 'local')).toISOString();
+    }
+  }
+
+  /** Only assume a shared calendar on direct loopback requests. */
+  private static sharesWorkerCalendar(req: Request): boolean {
+    return Boolean(req.socket) && isLocalhost(req) && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req);
   }
 
   /**
