@@ -18,6 +18,7 @@ import {
 } from './install.js';
 import { CAPTURE_HOSTS, existingAccountApprovalUrl, saveUnderConnectionLock, syncConfigured } from './sync-setup.js';
 import { buildTeamBrainJoinSettings, canOpenBrowser, parseTeamBrainInvite, resolveTeamBrainUrl } from './teambrain.js';
+import { afterTeamBrainSetup } from './teambrain-codex.js';
 
 declare const __DEFAULT_PACKAGE_VERSION__: string;
 const version = typeof __DEFAULT_PACKAGE_VERSION__ === 'undefined' ? '0.0.0-dev' : __DEFAULT_PACKAGE_VERSION__;
@@ -206,6 +207,7 @@ export async function finishTeamInstall(ready: TrialReadyResult, options: Option
       log.info(Array.isArray(body.value.projects) && !body.value.projects.length ? 'Sharing remains off by your existing choice.' : 'Team sharing is on.');
     }
   }
+  await afterTeamBrainSetup(host.url, team.id);
   log.success(`TeamBrain setup complete for ${team.name}. Cloud Sync is included and connected.`);
 }
 
