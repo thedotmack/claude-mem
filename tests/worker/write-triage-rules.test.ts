@@ -296,3 +296,20 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('dpkg writes', () => {
+  it.each([
+    'dpkg -i app.deb', 'dpkg --install app.deb', 'dpkg -r app', 'dpkg --remove app',
+    'dpkg -P app', 'dpkg --purge app', 'dpkg --unpack app.deb', 'dpkg --configure -a',
+    'dpkg --set-selections < pkgs.txt', 'sudo dpkg -i app.deb',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'dpkg -l', 'dpkg -L app', 'dpkg -s app', 'dpkg -S /usr/bin/x', 'dpkg -I app.deb',
+    'dpkg --list', 'dpkg -C', 'dpkg --audit', 'dpkg --print-avail app',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});

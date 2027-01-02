@@ -241,6 +241,10 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'dpkg':
+      // -l/-L/-s/-S/-I/-C list or audit; these flags install, remove,
+      // unpack or configure packages and selections.
+      return args.some(arg => /^(?:-[a-zA-Z]*(?:i(?![A-Za-z])|[rpP])|--(?:install|remove|purge|unpack|configure|clear-selections|set-selections)(?:=|$))/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
