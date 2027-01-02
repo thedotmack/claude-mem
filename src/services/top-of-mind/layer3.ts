@@ -36,6 +36,7 @@ import {
 } from './layer3-store.js';
 import { isTopOfMindEnabled } from './ask.js';
 import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { isTopOfMindReobservation, TOP_OF_MIND_REOBSERVE_ID_PREFIX, TOP_OF_MIND_REOBSERVE_TOOL } from '../../shared/top-of-mind-reobserve.js';
 import { captureEvent } from '../telemetry/telemetry.js';
 import { topOfMindLayer3Properties, type TopOfMindLayer3Telemetry } from '../telemetry/usage.js';
@@ -213,7 +214,7 @@ function buildPage(db: Database, project: string, turn: Layer3Turn, job: string)
     readArchivedTurn(db, { projects: [project], sessionDbId, promptNumber, limit: LAYER3_MAX_EVENTS, cursor }).events.filter(isWork);
   const missedTurn = read(turn.sessionDbId, turn.promptNumber);
   // Earlier turns: the search's best hits outside the missed turn (so its own matches cannot fill the results), at most 5 turns.
-  const earlierTurns: ArchiveEvent[][] = [];
+  const earlierTurns: { events: ArchiveEvent[]; hitIndex: number }[] = [];
   const seen = new Set([turnKey(turn.sessionDbId, turn.promptNumber)]);
   const excludeTurn = { sessionDbId: turn.sessionDbId, promptNumber: turn.promptNumber };
   for (const hit of searchArchivedEvents(db, { projects: [project], query: job, limit: 12, excludeTurn })) {
@@ -222,18 +223,27 @@ function buildPage(db: Database, project: string, turn: Layer3Turn, job: string)
     seen.add(key);
     // From just before the matching event, not the turn's start: in a long turn the step that did the job may come late.
     const events = read(hit.sessionDbId, hit.promptNumber, Math.max(0, hit.sequence - 1 - LAYER3_HIT_LEAD_EVENTS));
-    if (events.length > 0) earlierTurns.push(events);
+    if (events.length > 0) earlierTurns.push({ events, hitIndex: events.findIndex(event => event.eventId === hit.eventId) });
     if (earlierTurns.length >= LAYER3_SEARCH_HITS) break;
   }
 
   let count = 0;
   let chars = 0;
-  const take = (source: ArchiveEvent[], into: ArchiveEvent[], maxEvents: number, maxChars: number): void => {
-    while (source.length > 0 && count < maxEvents) {
-      const room = Math.min(LAYER3_MAX_EVENT_CHARS, maxChars - chars, LAYER3_MAX_EVIDENCE_CHARS - chars);
+  const take = (source: ArchiveEvent[], into: ArchiveEvent[], maxEvents: number, maxChars: number, hitIndex = -1): void => {
+    for (let i = 0; source.length > 0 && count < maxEvents; i++) {
+      const room = Math.min(LAYER3_MAX_EVENT_CHARS, maxChars - chars);
       if (room < LAYER3_MIN_EVENT_CHARS) return;
       const event = source.shift()!;
-      const text = event.text.slice(0, room);
+      let text = event.text.slice(0, room);
+      if (i < hitIndex) {
+        // Leave one slot and enough room to admit the match. When slots are tight, keep its nearest context.
+        if (hitIndex - i >= maxEvents - count) continue;
+        const available = maxChars - chars - LAYER3_MIN_EVENT_CHARS;
+        if (text.length > available) {
+          text = retainTextHeadTail(event.text, available, 0).head;
+          if (text.length < LAYER3_MIN_EVENT_CHARS) continue;
+        }
+      }
       into.push({ ...event, text });
       count++;
       chars += text.length;
@@ -243,7 +253,9 @@ function buildPage(db: Database, project: string, turn: Layer3Turn, job: string)
   const earlier: ArchiveEvent[] = [];
   const share = earlierTurns.length > 0 ? 2 : 1;
   take(missedTurn, missed, LAYER3_MAX_EVENTS / share, LAYER3_MAX_EVIDENCE_CHARS / share);
-  for (const events of earlierTurns) take(events, earlier, LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS);
+  for (const { events, hitIndex } of earlierTurns) {
+    take(events, earlier, LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS, hitIndex);
+  }
   take(missedTurn, missed, LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS);
   return { events: [...missed, ...earlier], chars };
 }
