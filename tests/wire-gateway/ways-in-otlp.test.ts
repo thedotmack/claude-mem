@@ -192,6 +192,33 @@ describe('OTLP/HTTP JSON receiver', () => {
     expect(eventsOf('summarize')).toEqual([{ contentSessionId: 'conv-42', platformSource: 'my-agent', lastAssistantMessage: 'It is 4.' }]);
   });
 
+  it('reads the tool calls of the indexed names (gen_ai.prompt.N.tool_calls.M.*), and a turn that ends in one is not over', async () => {
+    const history = [
+      string('gen_ai.system', 'openai'), string('gen_ai.conversation.id', 'conv-indexed-calls'),
+      string('gen_ai.prompt.0.role', 'user'), string('gen_ai.prompt.0.content', 'what is 2+2'),
+    ];
+    const callSpan = span('openai.chat', [
+      ...history,
+      string('gen_ai.completion.0.role', 'assistant'),
+      string('gen_ai.completion.0.tool_calls.0.id', 'call_add'), string('gen_ai.completion.0.tool_calls.0.name', 'calc'),
+      string('gen_ai.completion.0.tool_calls.0.arguments', '{"expr":"2+2"}'),
+    ]);
+    expect((await postTraces(exportOf('indexed-agent', [callSpan]))).json).toEqual({});
+    await sleep(TURN_QUIET_MS_FOR_TEST * 4);
+    expect(eventsOf('summarize')).toEqual([]);
+
+    const answerSpan = span('openai.chat', [
+      ...history,
+      string('gen_ai.prompt.1.role', 'assistant'),
+      string('gen_ai.prompt.1.tool_calls.0.id', 'call_add'), string('gen_ai.prompt.1.tool_calls.0.name', 'calc'),
+      string('gen_ai.prompt.1.tool_calls.0.arguments', '{"expr":"2+2"}'),
+      string('gen_ai.prompt.2.role', 'tool'), string('gen_ai.prompt.2.tool_call_id', 'call_add'), string('gen_ai.prompt.2.content', '4'),
+      string('gen_ai.completion.0.role', 'assistant'), string('gen_ai.completion.0.content', 'It is 4.'),
+    ]);
+    expect((await postTraces(exportOf('indexed-agent', [answerSpan]))).json).toEqual({});
+    expect(eventsOf('observation')).toMatchObject([{ toolName: 'calc', toolInput: { expr: '2+2' }, toolResponse: '4', toolUseId: 'call_add' }]);
+  });
+
   it('accepts the deprecated GenAI names (indexed gen_ai.prompt.N / gen_ai.completion.N, gen_ai.system)', async () => {
     const deprecatedSpan = span('chat old-model', [
       string('gen_ai.system', 'openai'), string('gen_ai.conversation.id', 'conv-old'),

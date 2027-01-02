@@ -264,19 +264,34 @@ function foreignMessagesOf(raw: unknown[], defaultRole: 'user' | 'assistant'): F
   return messages;
 }
 
-/** The deprecated indexed form: gen_ai.prompt.<n>.role / .content (and gen_ai.completion.<n>.…). */
+/**
+ * The deprecated indexed form: gen_ai.prompt.<n>.role / .content, and a
+ * message's calls as .tool_calls.<m>.id / .name / .arguments (and
+ * gen_ai.completion.<n>.…).
+ */
 function indexedGenAiMessages(attributes: Attributes, prefix: 'gen_ai.prompt' | 'gen_ai.completion'): unknown[] | null {
   const byIndex = new Map<number, Record<string, unknown>>();
-  const pattern = new RegExp(`^${prefix.replace('.', '\\.')}\\.(\\d+)\\.(role|content|tool_call_id)$`);
+  const callsByMessage = new Map<number, Map<number, Record<string, unknown>>>();
+  const pattern = new RegExp(`^${prefix.replace('.', '\\.')}\\.(\\d+)\\.(?:(role|content|tool_call_id)|tool_calls\\.(\\d+)\\.(id|name|arguments))$`);
   for (const key of attributes.keys()) {
     const match = pattern.exec(key);
     if (!match) continue;
     const index = Number(match[1]);
     const message = byIndex.get(index) ?? {};
-    message[match[2]] = attributes.get(key);
     byIndex.set(index, message);
+    if (match[2] !== undefined) {
+      message[match[2]] = attributes.get(key);
+      continue;
+    }
+    const calls = callsByMessage.get(index) ?? new Map<number, Record<string, unknown>>();
+    callsByMessage.set(index, calls);
+    const callIndex = Number(match[3]);
+    calls.set(callIndex, { ...calls.get(callIndex), [match[4]]: attributes.get(key) });
   }
   if (byIndex.size === 0) return null;
+  for (const [index, calls] of callsByMessage) {
+    byIndex.get(index)!.tool_calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
+  }
   return [...byIndex.entries()].sort(([a], [b]) => a - b).map(([, message]) => message);
 }
 
