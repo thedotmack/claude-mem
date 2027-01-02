@@ -1002,8 +1002,17 @@ Reported and diagnosed by [@Youriptv26](https://github.com/Youriptv26) in [issue
 
 ### Enable Verbose Logging
 
+Set the log level in `~/.claude-mem/settings.json`:
+
+```json
+{
+  "CLAUDE_MEM_LOG_LEVEL": "DEBUG"
+}
+```
+
+Then restart the worker and read its log:
+
 ```bash
-export DEBUG=claude-mem:*
 npm run worker:restart
 npm run worker:logs
 ```
