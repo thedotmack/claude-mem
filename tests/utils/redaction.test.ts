@@ -2357,6 +2357,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
     { name: 'netlify_token', input: 'nfp_' + 'a1'.repeat(18) },
     { name: 'vercel_token', input: 'vcp_' + 'a'.repeat(24) },
+    { name: 'cal_com_key', input: 'apiKey=cal_live_' + 'a'.repeat(48) + ' cal_' + 'b'.repeat(40) },
     { name: 'tailscale_key', input:'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
     { name: 'fly_token', input: 'fm2_' + 'a'.repeat(120) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
