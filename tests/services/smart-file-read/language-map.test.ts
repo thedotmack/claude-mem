@@ -27,6 +27,12 @@ describe('language-map', () => {
     expect(detectLanguage('CHANGELOG.markdown')).toBe('markdown');
   });
 
+  it('maps PHP template and legacy version extensions to PHP', () => {
+    for (const file of ['templates/header.phtml', 'legacy/page.php3', 'legacy/page.php5', 'app/controller.php7', 'app/controller.php8']) {
+      expect(detectLanguage(file)).toBe('php');
+    }
+  });
+
   it('answers unknown for an extension it has no grammar for', () => {
     expect(detectLanguage('/repo/package.json')).toBe('unknown');
     expect(detectLanguage('/repo/Makefile')).toBe('unknown');
