@@ -18,6 +18,14 @@ describe('doc comment summaries', () => {
     expect(docCommentSummary('// Matches /a*/')).toBe('Matches /a*/');
   });
 
+  test('skip a ruler around the text', () => {
+    expect(docCommentSummary('#######################################\n# Removes old files.\n# Arguments: none\n#######################################')).toBe('# Removes old files.');
+    expect(docCommentSummary('##\n# Removes old files.')).toBe('# Removes old files.');
+    expect(docCommentSummary('// ======\n// Parsing\n// ======')).toBe('Parsing');
+    expect(docCommentSummary('/* ****** */')).toBeUndefined();
+    expect(docCommentSummary('# 古いファイルを消す')).toBe('# 古いファイルを消す');
+  });
+
   test('drop the quotes of a one-line docstring', () => {
     expect(docCommentSummary('"""Run the job."""')).toBe('Run the job.');
   });
