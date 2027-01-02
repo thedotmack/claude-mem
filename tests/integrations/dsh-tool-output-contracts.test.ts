@@ -115,6 +115,13 @@ describe('DSH memory tool output contracts', () => {
     expect(schemaViolations(timeline!.output.schema, result)).toEqual([])
   })
 
+  it('mem_timeline asks for the three items each side that its parameters promise', async () => {
+    const requests: unknown[] = []
+    const worker = { ...stubWorker(), timeline: async (request: unknown) => { requests.push(request); return { items: [indexItem] } } }
+    await registerTools(worker).get('mem_timeline')!.execute({ anchor: 7 }, {})
+    expect(requests).toMatchObject([{ anchor: 7, depthBefore: 3, depthAfter: 3 }])
+  })
+
   it('mem_timeline declares the same index item fields as mem_search', () => {
     const tools = registerTools(stubWorker())
     const itemKeys = (name: string) =>

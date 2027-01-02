@@ -127,7 +127,7 @@ The disclosure order is **`search` → `timeline` → `get_observations`**. Neve
    curl -sS "http://127.0.0.1:${WORKER_PORT}/api/search?query=*&type=decision&limit=20&format=json"
    ```
 
-2. **`timeline`** anchored on the newest hit. The worker's **code default depth is 10** (`SearchManager.ts`) — the MCP text that says "3" is stale, so omit the depths (worker applies 10) or pass `10` explicitly.
+2. **`timeline`** anchored on the newest hit. The worker's **code default depth is 10** (`SearchManager.ts`) — the MCP tool sends 3 when you leave them out — so on this route omit the depths (worker applies 10) or pass `10` explicitly.
 
    ```bash
    curl -sS "http://127.0.0.1:${WORKER_PORT}/api/timeline?anchor=<newestObservationId>"

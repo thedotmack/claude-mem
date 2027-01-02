@@ -911,8 +911,10 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
           ...(args.depth_after !== undefined ? { depthAfter: args.depth_after } : {}),
         }));
       }
+      // The tool's own default, as the server runtime uses; the HTTP route's is 10.
+      const timelineArgs = { depth_before: 3, depth_after: 3, ...args };
       return workerProjectIdRefusal('timeline', args)
-        ?? await callWorker('/api/timeline', { query: { ...withCheckoutProjects(args ?? {}, currentCheckout()), ...branchHeadQuery() } });
+        ?? await callWorker('/api/timeline', { query: { ...withCheckoutProjects(timelineArgs, currentCheckout()), ...branchHeadQuery() } });
     }
   },
   {
