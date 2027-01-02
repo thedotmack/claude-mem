@@ -296,3 +296,20 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('mix writes', () => {
+  it.each([
+    'mix ecto.migrate', 'mix ecto.rollback', 'mix ecto.reset', 'mix ecto.setup',
+    'mix ecto.create', 'mix ecto.drop', 'mix deps.get', 'mix hex.publish',
+    'mix deps.update ecto',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'mix test', 'mix compile', 'mix help',
+    'mix run -e "IO.puts 1"', 'mix ecto.migrations',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
