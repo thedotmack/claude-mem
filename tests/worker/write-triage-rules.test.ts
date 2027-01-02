@@ -296,3 +296,20 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('compression writes', () => {
+  it.each([
+    'zip app.zip src/', 'zip -r bundle.zip dist', 'gzip access.log', 'bzip2 dump.sql',
+    'xz big.bin', 'gzip -9 data.csv', 'gunzip access.log.gz', 'uncompress old.Z',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'gzip -c access.log | ssh host "cat > /var/log/x"', 'gzip -l access.log.gz',
+    'gzip -t backup.tar.gz', 'bzip2 --keep dump.sql', 'xz --list big.bin.xz',
+    'zcat access.log.gz',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});

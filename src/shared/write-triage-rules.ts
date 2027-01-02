@@ -74,7 +74,7 @@ const GIT_WRITES = new Set([
 ]);
 const FILE_WRITES = new Set([
   'rm', 'mv', 'cp', 'mkdir', 'rmdir', 'touch', 'chmod', 'chown', 'ln', 'install', 'truncate',
-  'dd', 'patch', 'apply_patch', 'tee', 'unzip', 'rsync',
+  'dd', 'patch', 'apply_patch', 'tee', 'unzip', 'zip', 'rsync',
   'remove-item', 'set-content', 'add-content', 'clear-content', 'move-item', 'copy-item',
   'new-item', 'rename-item', 'out-file',
 ]);
@@ -241,6 +241,16 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'gzip':
+    case 'gunzip':
+    case 'bzip2':
+    case 'bunzip2':
+    case 'xz':
+    case 'unxz':
+    case 'uncompress':
+      // Without an exemption these rewrite (and often delete) the operand;
+      // -c/--stdout, -k/--keep, -t/--test and -l/--list only read.
+      return !args.some(arg => /^(?:-[a-zA-Z]*[cktl]|--(?:stdout|keep|test|list|help|version))$/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
