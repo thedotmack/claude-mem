@@ -887,7 +887,7 @@ function emptyNotice(project) {
   if (CLOUD_REACHED === false) {
     return [
       `Claude-Mem is installed here but can't reach cmem.ai from this session, so notes from this session are not being saved yet (project: ${project}).`,
-      'Notes wait in a local queue and are lost if this container is recycled.',
+      "Work done while cmem.ai can't be reached is not kept, and it will not be saved later.",
       'If the user asks about memory, tell them exactly this: do not say notes are being saved.',
       ...connectorFallback(project)
     ].join('\n');
