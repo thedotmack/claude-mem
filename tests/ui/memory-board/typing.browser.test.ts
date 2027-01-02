@@ -40,3 +40,39 @@ failOnCiWithoutChrome('CI requires Chromium for the memory board.');
     } finally { page.close(); }
   } finally { await chrome.close(); }
 }, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('a button or select keeps keyboard focus when the board redraws', async () => {
+  const board = compileBrowserFixture(`
+    import { App } from '@modelcontextprotocol/ext-apps/app-with-deps';
+    App.prototype.connect = async function () {};
+    App.prototype.getHostContext = () => undefined;
+    const memory = id => ({ id, type: 'bugfix', title: 'Memory ' + id, facts: [], factsOmittedCount: 0, concepts: [] });
+    App.prototype.callServerTool = async ({ arguments: args }) => ({ structuredContent: args.section
+      ? { section: 'observations', observations: [memory(3)], hasMore: true, nextCursor: 'c2', nextOffset: 3 }
+      : { worker: { online: true, port: 1 }, stats: {}, errors: {}, projects: ['api'], summaries: [], sessions: [],
+          pagination: { observationsHasMore: true, observationsNextCursor: 'c1' }, observations: [memory(1), memory(2)] } });
+    require('./src/ui/memory-board/app');
+    window.press = async selector => {
+      const control = document.querySelector(selector);
+      control.focus();
+      if (control.tagName === 'SELECT') { control.value = 'api'; control.dispatchEvent(new Event('change')); }
+      else control.click();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const { tagName, id, dataset } = document.activeElement;
+      return [tagName, id || dataset.action || dataset.tab, dataset.id].join(' ').trim();
+    };
+  `);
+  const chrome = launchChrome('about:blank', { remoteDebugging: true });
+  try {
+    const page = await connectToPage(chrome, 'about:blank');
+    try {
+      await page.evaluate(`document.body.innerHTML = '<div id="app"></div>'; ${board}`);
+      await page.evaluate('new Promise(resolve => setTimeout(resolve, 20))');
+      const press = (selector: string) => page.evaluate(`window.press(${JSON.stringify(selector)})`);
+      expect(await press('#proj-select')).toBe('SELECT proj-select');
+      expect(await press('[data-action=delete][data-id="2"]')).toBe('BUTTON delete 2');
+      expect(await press('[data-action=load-more]')).toBe('BUTTON load-more');
+      expect(await press('.tab[data-tab=sessions]')).toBe('BUTTON sessions');
+    } finally { page.close(); }
+  } finally { await chrome.close(); }
+}, 30_000);

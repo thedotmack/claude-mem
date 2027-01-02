@@ -754,18 +754,36 @@ function renderContent(): string {
   return `<div class="card-list">${cards}</div>${renderPaginationFooter(d.sessions.length, d.stats.sessions, Boolean(d.pagination?.sessionsHasMore))}`;
 }
 
-/** The field being typed in and its caret, to give back once a render has replaced the field. */
-function keepTypingPlace(): () => void {
-  const typed = document.activeElement;
-  if (!(typed instanceof HTMLInputElement || typed instanceof HTMLTextAreaElement)) return () => {};
-  const { id, selectionStart, selectionEnd, selectionDirection, scrollTop } = typed;
-  return () => {
-    const field = document.getElementById(id);
-    if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
-    field.focus({ preventScroll: true });
-    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined);
-    field.scrollTop = scrollTop;
+/** Gives focus back to a button that was pressed and is disabled while its action runs (Load more, Confirm). */
+let focusOnceEnabled: (() => void) | null = null;
+
+/** The focused control, and a typed field's caret, to give back once a render has replaced it. */
+function keepFocus(): () => void {
+  const focused = document.activeElement;
+  const waiting = focusOnceEnabled;
+  focusOnceEnabled = null;
+  if (!(focused instanceof HTMLElement) || focused === document.body) return waiting ?? (() => {});
+  if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) {
+    const { id, selectionStart, selectionEnd, selectionDirection, scrollTop } = focused;
+    return () => {
+      const field = document.getElementById(id);
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined);
+      field.scrollTop = scrollTop;
+    };
+  }
+  // A select has an id; a button is known by its data attributes (action, tab, memory) and its place among those alike.
+  const same = focused.id ? `#${focused.id}` : Object.entries(focused.dataset)
+    .map(([name, value]) => `[data-${name}="${CSS.escape(value ?? '')}"]`).join('');
+  if (!same) return () => {};
+  const place = [...document.querySelectorAll(same)].indexOf(focused);
+  const restore = () => {
+    const control = document.querySelectorAll<HTMLButtonElement | HTMLSelectElement>(same)[place];
+    if (control?.disabled) focusOnceEnabled = restore;
+    else control?.focus({ preventScroll: true });
   };
+  return restore;
 }
 
 function render(): void {
@@ -776,7 +794,7 @@ function render(): void {
   }
   const root = document.getElementById('app');
   if (!root) return;
-  const restoreTypingPlace = keepTypingPlace();
+  const restoreFocus = keepFocus();
   const t = strings();
   const d = state.data;
   const online = Boolean(d?.worker?.online);
@@ -929,7 +947,7 @@ function render(): void {
   `;
 
   bindEvents();
-  restoreTypingPlace();
+  restoreFocus();
 }
 
 function bindEvents(): void {
