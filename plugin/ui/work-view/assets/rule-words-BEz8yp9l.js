@@ -1,1 +1,0 @@
-import"./button--xYn022x.js";import{i as e}from"./locale-BMzwX16R.js";import{vt as t}from"./req-BT_a7zXL.js";var n=(n,r)=>n.when.trim()?e(r(`When {when}: {then}`),{when:n.when.trim(),then:t(n.then.trim())}):n.then.trim(),r=(t,n)=>t.tier===`everywhere`?n(`Everywhere`):t.tier===`project`?e(n(`In {name}`),{name:t.name}):t.name;export{r as n,n as t};

@@ -46,6 +46,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **When GitHub can't be reached, the installer gets Bun through your own npm settings.** That covers a private mirror, a proxy and a registry sign-in. Before, it ignored them and stopped. (#8671)
 
+### Smoother Cloud Sync setup and Windows reliability
+
+- **Setup stays recoverable while Cloud Sync checkout is open.** You can go back to switch plans before paying, open or copy the setup link directly, keep your device code visible on reopen, and see clear card and device-code guidance across six languages. (#8976)
+- **Setup asks explicitly before linking your install ID to your account, and retries file-lock cleanup on Windows** so antivirus scanners don't interrupt restore or setup state writes. (#8976)
+
 ### More keys and passwords are hidden before anything is saved
 
 - **Claude-Mem now recognizes the keys, tokens and webhook addresses of dozens more services**, along with private keys, registry logins and the output of commands that print a stored secret. (#8686, #8687, #8688, #8689, #8690, #8717, #8780, #8781, #8782, #8783, #8784, #8785, #8786, #8787, #8788, #8789, #8790, #8791, #8792, #8793)
@@ -75,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - OpenCode, Hermes, OpenClaw, OMP, Kimi and Qwen Code keep repeated prompts apart, tie results to the right prompt and record which files an edit changed. (#8683, #8712, #8735, #8736, #8748, #8749, #8751, #8766, #8768, #8769, #8770, #8772)
 - The observer skips more kinds of lockfiles, and notices more commands that change something, such as `curl`, `kubectl`, `terraform` and `gh`. (#8775, #8798, #8799, #8800)
 - BuildItOmi is a ready-made choice for the OpenAI-compatible provider. (#8767)
+- Antigravity CLI hooks track subagent lineage, filter noisy internal tools, redact secrets before spooling, and scope brain-scratch memories cleanly. (#8977)
 
 ### New options, all off until you turn them on
 

@@ -4925,6 +4925,14 @@ import path3 from "path";
 import { existsSync as existsSync11, readFileSync as readFileSync9, realpathSync as realpathSync4, statSync as statSync6 } from "fs";
 import { homedir as homedir7, tmpdir } from "os";
 import { execFileSync } from "child_process";
+function isAntigravityBrainScratchPath(cwd) {
+  if (!cwd || typeof cwd !== "string") return false;
+  return ANTIGRAVITY_BRAIN_SCRATCH_RE.test(cwd.trim());
+}
+function getAntigravityGeneralProjectName() {
+  const configured = process.env.CLAUDE_MEM_ANTIGRAVITY_GENERAL_PROJECT?.trim();
+  return configured || ANTIGRAVITY_GENERAL_PROJECT;
+}
 function projectGit(dir, args, deadlineAt) {
   const timeout = deadlineAt === void 0 ? GIT_PROBE_TIMEOUT_MS : Math.min(GIT_PROBE_TIMEOUT_MS, deadlineAt - Date.now());
   if (timeout <= 0) return null;
@@ -5261,7 +5269,11 @@ function getProjectName(cwd, platform = process.platform) {
   if (remote) {
     return remote.primary;
   }
-  const nameSource = repoRoot ?? findMarkerProjectRoot(expanded) ?? expanded;
+  const markerRoot = repoRoot ? null : findMarkerProjectRoot(expanded);
+  if (!repoRoot && !markerRoot && isAntigravityBrainScratchPath(expanded)) {
+    return getAntigravityGeneralProjectName();
+  }
+  const nameSource = repoRoot ?? markerRoot ?? expanded;
   return projectNameFromSource(cwd, nameSource);
 }
 function buildWorktreeProjectKey(parentProjectName, worktreeName) {
@@ -5312,6 +5324,10 @@ function withPrimaryKey(context, primary, keySource, readKeys = context.allProje
 }
 function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   const markerRoot = repoRoot ? null : findMarkerProjectRoot(expandedCwd);
+  if (!repoRoot && !markerRoot && isAntigravityBrainScratchPath(expandedCwd)) {
+    const generalProject = getAntigravityGeneralProjectName();
+    return { primary: generalProject, parent: null, isWorktree: false, isSubmodule: false, allProjects: [generalProject], keySource: "path" };
+  }
   const cwdProjectName = projectNameFromSource(cwd, repoRoot ?? markerRoot ?? expandedCwd);
   const checkoutRoot = repoRoot ?? expandedCwd;
   const worktreeInfo = detectWorktree(checkoutRoot);
@@ -5349,7 +5365,7 @@ function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   const allProjects = windowsPathLegacyKey ? [windowsPathLegacyKey, cwdProjectName] : [cwdProjectName];
   return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects, keySource: "path" };
 }
-var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, MAX_GIT_ROOT_CACHE_ENTRIES, gitRoots, GIT_REPO_LOOKUP_ENV, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, WINDOWS_DRIVE_PREFIX_PATTERN, WINDOWS_UNC_PREFIX_PATTERN, WINDOWS_DRIVE_ROOT_PATTERN, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
+var UNKNOWN_PROJECT_NAME, ANTIGRAVITY_GENERAL_PROJECT, ANTIGRAVITY_BRAIN_SCRATCH_RE, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, MAX_GIT_ROOT_CACHE_ENTRIES, gitRoots, GIT_REPO_LOOKUP_ENV, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, WINDOWS_DRIVE_PREFIX_PATTERN, WINDOWS_UNC_PREFIX_PATTERN, WINDOWS_DRIVE_ROOT_PATTERN, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
@@ -5363,6 +5379,8 @@ var init_project_name = __esm({
     init_worktree();
     init_project_environments();
     UNKNOWN_PROJECT_NAME = "unknown-project";
+    ANTIGRAVITY_GENERAL_PROJECT = "antigravity-general";
+    ANTIGRAVITY_BRAIN_SCRATCH_RE = /(?:^|[\\/])(?:\.gemini[\\/])?antigravity(?:-(?:cli|ide))?[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]?$/i;
     GIT_TIMEOUT_FALLBACK_MS = 3e4;
     MAX_GIT_TIMEOUT_ENTRIES = 128;
     gitTimeouts = /* @__PURE__ */ new Map();
