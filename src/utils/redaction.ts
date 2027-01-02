@@ -157,6 +157,15 @@ const COOKIE_ID = String.raw`${COOKIE_VALUE_CHAR}{0,200}?(?<![\w%+/-])(?=[\w%+/-
 // and `document.cookie=name+value;` are left alone.
 const COOKIE_ENV_VALUE = String.raw`(?<=cookie=${OPTIONAL_QUOTE})[\w%/.~|-]{4,}[ \t]*(?:$|[\\\n\r"'\`])`;
 
+// PHP and Ruby write a pair as `'password' => '…'`, and PHP settings also as
+// `define('DB_PASSWORD', '…')` or `env('DB_PASSWORD', '…')` with a default. The value
+// is a quoted string. Laravel's validation rules have the same form and are kept:
+// `'password' => 'required|min:8'`.
+const ARROW_OR_SETTING = (key: string) => String.raw`(?<=(?:\b(?:define|env|getenv|fetch)\([ \t]{0,8}${ESCAPED_QUOTE}${key}${ESCAPED_QUOTE}[ \t]{0,8},|(?<![A-Za-z0-9_])${key}${OPTIONAL_QUOTE}[ \t]{0,40}=>)[ \t]{0,8}${ESCAPED_QUOTE})`;
+const QUOTED_LITERAL = String.raw`(?![$<{%[]|(?:required|nullable|sometimes|string|present|filled|confirmed|encrypted)(?:[|:]|\\{0,3}["']))(?=[^\s"'\\]{0,200}[A-Za-z])[^\s"'\\<]{8,}(?=${ESCAPED_QUOTE})`;
+const ARROW_PASSWORD_REGEX = new RegExp(`${ARROW_OR_SETTING(String.raw`(?:\w*_)?(?:password|passwd)`)}${QUOTED_LITERAL}`, 'gi');
+const ARROW_TOKEN_REGEX = new RegExp(`${ARROW_OR_SETTING(String.raw`(?:\w*_)?(?:token|secret|(?:api|secret)_?key)`)}${QUOTED_LITERAL}`, 'gi');
+
 // Cookies given to curl as an option: `--cookie`, or `-b` alone or at the end of
 // combined flags (`-sSLb`). DevTools' "Copy as cURL" writes them this way. curl
 // reads a value without a `=` as a file name, so only `name=value` counts. `-b`
@@ -824,6 +833,8 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   // `pwd` only as a suffix (`DB_PWD`, `MYSQL_PWD`): the bare `PWD` and
   // `OLDPWD` environment variables hold a working directory, not a secret.
   { name: 'generic_password', regex: genericBuiltinRegex(keyedLookbehind(String.raw`\b(?:\w*_?(?:password|passwd)|\w+_pwd)`)) },
+  { name: 'generic_password', regex: ARROW_PASSWORD_REGEX },
+  { name: 'generic_token',    regex: ARROW_TOKEN_REGEX },
   { name: 'generic_token',    regex: GENERIC_TOKEN_REGEX },
   { name: 'generic_token',    regex: GENERIC_CAMEL_TOKEN_REGEX },
   { name: 'bearer_token',     regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Bearer${BOUNDED_SPACE})`) },
