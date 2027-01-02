@@ -185,6 +185,31 @@ function mutatingFind(args: string[], depth: number): boolean {
   return false;
 }
 
+// wp-cli verbs that change the database, files or users. Global flags sit
+// after the command word, so only words[0..1] matter.
+function mutatingWp(args: string[]): boolean {
+  const [op, sub] = args;
+  switch (op) {
+    case 'core': return ['install', 'multisite-convert', 'download', 'update'].includes(sub);
+    case 'plugin':
+    case 'theme': return /^(?:install|activate|deactivate|update|delete|uninstall|downgrade|auto-updates (?:enable|disable))\b/.test(sub);
+    case 'user': return /^(?:create|update|delete|add-role|remove-role|set-role|reset-password|generate|import)\b/.test(sub);
+    case 'db': return /^(?:create|drop|reset|import|export|query|repair|optimize)\b/.test(sub);
+    case 'option':
+    case 'network': return /^(?:update|add|delete|patch)\b/.test(sub)
+      || (sub === 'meta' && /^(?:update|add|delete)\b/.test(args[2]));
+    case 'search-replace': return !args.includes('--dry-run');
+    case 'post':
+    case 'term':
+    case 'comment': return /^(?:create|update|delete|generate)\b/.test(sub);
+    case 'media': return /^(?:import|regenerate|fix-path)\b/.test(sub);
+    case 'package': return /^(?:install|update|uninstall)\b/.test(sub);
+    case 'rewrite': return /^(?:flush|structure)\b/.test(sub);
+    case 'config': return /^(?:create|set|edit)\b/.test(sub);
+    default: return op === 'import';
+  }
+}
+
 function mutatingSegment(words: string[], depth: number): boolean {
   let i = 0;
   while (i < words.length) {
@@ -243,6 +268,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
+    case 'wp': return mutatingWp(args);
     case 'kubectl':
     case 'helm':
     case 'terraform':
