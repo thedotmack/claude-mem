@@ -35,6 +35,7 @@ import {
   findTurnMiss, findTurnMisses, layer3RunListsMiss, learnedNodeKey, openReobservations, topOfMindJobKey, turnStopArchived,
 } from './layer3-store.js';
 import { isTopOfMindEnabled } from './ask.js';
+import { formatLocalIsoDay } from '../../shared/timeline-formatting.js';
 import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
 import { isTopOfMindReobservation, TOP_OF_MIND_REOBSERVE_ID_PREFIX, TOP_OF_MIND_REOBSERVE_TOOL } from '../../shared/top-of-mind-reobserve.js';
 import { captureEvent } from '../telemetry/telemetry.js';
@@ -248,8 +249,6 @@ function buildPage(db: Database, project: string, turn: Layer3Turn, job: string)
   return { events: [...missed, ...earlier], chars };
 }
 
-const day = (epoch: number) => new Date(epoch).toISOString().slice(0, 10);
-
 /** The one tool use id of one miss's re-observation: the observer's ingest and queue never take it twice. */
 export const reobservationToolUseId = (key: string, missEventId: string) => `${TOP_OF_MIND_REOBSERVE_ID_PREFIX}${key}:${missEventId}`;
 
@@ -370,7 +369,7 @@ export function harvestReobservations(store: TopOfMindStore, nowEpoch = Date.now
     const job = layer3.job ?? '';
     const notes = observerNotes(observed);
     if (!job || !notes) { close('nothing_found'); continue; }
-    const narrative = `${notes}\n\nRe-observed by the memory observer from past work on ${day(nowEpoch)}.`.slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
+    const narrative = `${notes}\n\nRe-observed by the memory observer from past work on ${formatLocalIsoDay(nowEpoch)}.`.slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
     const sources = observed.map(row => observationDocIdForLocalId(db, row.observation_id, deviceId))
       .filter((id): id is string => !!id);
     let learnedItemId: string | null = null;

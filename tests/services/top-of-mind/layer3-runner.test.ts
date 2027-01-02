@@ -159,6 +159,20 @@ describe('harvestReobservations: the observer\'s answer', () => {
     expect(harvestReobservations(store, NOW + 120_000)).toMatchObject({ outcomes: [], wrote: false });
   });
 
+  it('dates the learned note by the local day, not the UTC one', async () => {
+    const savedTimeZone = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      await runLayer3(deps(), turn(), miss('rotate the signing key'));
+      observerWrites(handed[0], [ROTATE]);
+      harvestReobservations(store, Date.parse('2026-12-28T04:00:00Z')); // 8 PM on the 27th there.
+      expect(learnedItems()[0].narrative).toEndWith('from past work on 2026-12-27.');
+    } finally {
+      if (savedTimeZone === undefined) delete process.env.TZ;
+      else process.env.TZ = savedTimeZone;
+    }
+  });
+
   it('closes an answer with no observation as nothing found, and writes no node', async () => {
     await runLayer3(deps(), turn(), miss('rotate the signing key'));
     observerWrites(handed[0], []);
