@@ -244,8 +244,8 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'crontab': {
       // -u takes a user; -l (with or without -u) lists, help flags read;
       // a file operand, -e, -r or the stdin operand `-` installs a table.
-      const rest = args.slice(skipFlaggedWrapper(args, 0, /^-u$/));
-      if (rest.length === 0 || rest[0] === '-l' || /^(?:-h|--help|-V|--version)$/.test(rest[0] ?? '')) return false;
+      const rest = args.filter((arg, j) => arg !== '-u' && args[j - 1] !== '-u');
+      if (rest.length === 0 || /^(?:-l|-h|--help|-V|--version)$/.test(rest[0] ?? '')) return false;
       return true;
     }
     case 'prisma': return args[0] === 'migrate';
