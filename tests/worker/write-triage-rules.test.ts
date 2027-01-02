@@ -296,3 +296,19 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('cabal, stack and opam writes', () => {
+  it.each([
+    'cabal install parsec', 'cabal update', 'stack install hlint',
+    'opam install core', 'opam upgrade', 'opam remove core', 'stack install --resolver lts-22 hlint',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'cabal list', 'cabal info parsec', 'stack ghci', 'stack ls dependencies',
+    'opam list', 'opam show core', 'opam search xml', 'stack --version', 'stack build',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
