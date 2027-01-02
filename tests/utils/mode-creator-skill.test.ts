@@ -19,14 +19,15 @@ afterEach(() => {
 });
 
 describe('mode-creator skill', () => {
-  it('ships the purpose-first interview, secure Telegram boundary, restart, and context verification', () => {
+  it('ships the purpose-first interview, secure Telegram boundary, restart, and mode verification', () => {
     const content = readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
     expect(content).toContain('Custom modes let you take notes for whatever you\'re working on.');
     expect(content).toContain('Code mode already works well for software work.');
     expect(content).toContain('interactive question tool');
     expect(content).toContain('Never pass the token as an argument.');
     expect(content).toContain('npx claude-mem restart');
-    expect(content).toContain('Mode: <mode name> (<mode id>)');
+    // The startup context does not name the mode; the worker's mode list does.
+    expect(content).toContain('`GET /api/modes` on the configured local worker names the new mode id in `active`');
   });
 
   it('validates, installs, activates, and merges Telegram triggers without losing settings', () => {

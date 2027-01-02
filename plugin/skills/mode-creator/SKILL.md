@@ -1,12 +1,12 @@
 ---
 name: mode-creator
-description: Interactively create, install, activate, and verify custom claude-mem modes, including domain-specific observation types, concept tags, optional Telegram alerts, bot setup, worker restart, and startup-context verification. Use this whenever someone asks to customize what claude-mem remembers, create or change a mode, track domain-specific notes, add observation types or tags, or send Telegram notifications for particular memories—even if they do not use the word "mode."
+description: Interactively create, install, activate, and verify custom claude-mem modes, including domain-specific observation types, concept tags, optional Telegram alerts, bot setup, worker restart, and mode verification. Use this whenever someone asks to customize what claude-mem remembers, create or change a mode, track domain-specific notes, add observation types or tags, or send Telegram notifications for particular memories—even if they do not use the word "mode."
 compatibility: Requires a local claude-mem worker installation, an interactive question tool, filesystem access, and Node.js 20+. Telegram setup requires network access and a Telegram account.
 ---
 
 # Mode Creator
 
-Create a useful note-taking system, not merely a valid JSON file. Interview the user, propose a small taxonomy, obtain approval, install it durably, configure optional alerts, restart the worker, and prove the active mode appears in startup context.
+Create a useful note-taking system, not merely a valid JSON file. Interview the user, propose a small taxonomy, obtain approval, install it durably, configure optional alerts, restart the worker, and prove the worker loaded the mode.
 
 ## Ground rules
 
@@ -145,9 +145,8 @@ Verify all of the following:
 1. Restart reports a new healthy worker and exits successfully.
 2. The installed file exists under the resolved data directory.
 3. `settings.json` names the intended `CLAUDE_MEM_MODE` without displaying secrets, or, for a project-only mode, the project's `.claude-mem.json` names it.
-4. Request full startup context with the `session_start_context` MCP tool when available. Otherwise call `/api/context/inject?project=mode-creator-verification&full=true` on the configured local worker.
-5. Startup context contains `Mode: <mode name> (<mode id>)`. For a project-only mode this line still names the global mode, so instead check that `GET /api/modes` on the worker lists the new mode id; the project records in it from its next prompt.
-6. If Telegram was configured, the test message arrived.
+4. `GET /api/modes` on the configured local worker names the new mode id in `active`. For a project-only mode `active` is still the global mode, so instead check that `modes` lists the new id; the project records in it from its next prompt.
+5. If Telegram was configured, the test message arrived.
 
 If the worker falls back to `code`, inspect the worker log for a mode validation or lookup error, repair the mode, and repeat the restart. Do not describe a fallback as successful activation.
 
@@ -159,7 +158,7 @@ Conclude with:
 - Installed path.
 - Observation types and concepts.
 - Telegram trigger types/concepts, or “unchanged.”
-- Restart and startup-context verification result.
+- Restart and mode verification result.
 - Backup paths for rollback.
 - One short example of what the new mode will now remember.
 
