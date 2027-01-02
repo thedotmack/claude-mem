@@ -296,3 +296,21 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('django manage.py writes', () => {
+  it.each([
+    './manage.py migrate', 'python manage.py migrate', 'python manage.py flush --noinput',
+    'python3 manage.py makemigrations app', 'python3 manage.py loaddata fixtures.json',
+    './manage.py collectstatic --noinput', './manage.py createsuperuser',
+    'python manage.py startapp blog', 'python manage.py startproject site',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    './manage.py showmigrations', 'python manage.py check', 'python manage.py sqlmigrate app 0001',
+    'python manage.py test', 'python manage.py shell', 'python manage.py runserver',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
