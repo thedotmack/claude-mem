@@ -241,6 +241,11 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'mix':
+      // The ecto database tasks, dependency downloads/updates and
+      // hex.publish change the database, the deps folder or the package
+      // registry; compile, test and ecto.migrations only read.
+      return /^(?:ecto\.(?:migrate|rollback|reset|setup|create|drop|seed)|hex\.publish|deps\.(?:get|update))$/.test(args[0] ?? '');
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
