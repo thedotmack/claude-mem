@@ -32,6 +32,32 @@ function observationRow(id: number, overrides: object = {}) {
   };
 }
 
+describe('SearchManager limit seam cap', () => {
+  // The route layer caps viewer/meta requests, but the manager seam itself
+  // accepted an unbounded limit and bound it straight into SQLite LIMIT -
+  // one request could materialize the whole table. The seam clamps now,
+  // regardless of caller.
+  it('clamps an excessive limit to MAX_LISTING_OFFSET before reaching SQLite search', async () => {
+    const searchObservations = mock(() => []);
+    const manager = makeSearchManager({ search: { searchObservations } });
+
+    await manager.search({ type: 'observations', project: 'search-project', limit: 1_000_000_000, format: 'json' });
+
+    const options = searchObservations.mock.calls[0][1] as { limit?: number };
+    expect(options.limit).toBe(10_000);
+  });
+
+  it('keeps a reasonable limit untouched', async () => {
+    const searchObservations = mock(() => []);
+    const manager = makeSearchManager({ search: { searchObservations } });
+
+    await manager.search({ type: 'observations', project: 'search-project', limit: 25, format: 'json' });
+
+    const options = searchObservations.mock.calls[0][1] as { limit?: number };
+    expect(options.limit).toBe(25);
+  });
+});
+
 describe('SearchManager platform-scoped vector search hydration', () => {
   it('normalizes date_from/date_to filters into dateRange for worker search', async () => {
     const searchObservations = mock(() => []);
