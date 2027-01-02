@@ -56,6 +56,13 @@ function genericBuiltinRegex(lookbehind: string): RegExp {
   return new RegExp(`${lookbehind}${GENERIC_VALUE}`, 'gi');
 }
 
+// Kubernetes, ECS and Helm write a variable as two fields, `name: DB_PASSWORD` and
+// then `value: …`, in YAML, JSON or HCL.
+function nameValueRegex(name: string): RegExp {
+  const quote = String.raw`\\{0,3}["']`;
+  return new RegExp(String.raw`(?<=\b(?:name|key)(?:${quote})?[ \t]{0,8}[:=][ \t]{0,8}(?:${quote})?(?:\w*_)?(?:${name})(?:${quote})?(?:[\s,]|\\{1,3}[nrt]){1,80}(?:${quote})?value(?:${quote})?[ \t]{0,8}[:=][ \t]{0,8}(?:${quote})?)${GENERIC_VALUE}`, 'gi');
+}
+
 // A webhook host, matched in any letter case (DNS names are case-insensitive)
 // and only where a host can start: after `//`, after userinfo `@`, or after a
 // character that cannot be part of a URL path. `host` is a regex source whose
@@ -830,6 +837,8 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   // `Authorization: Basic …` carries base64(user:password), a password anyone
   // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
   { name: 'basic_auth',       regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) },
+  { name: 'generic_password', regex: nameValueRegex('password|passwd|(?<=_)pwd') },
+  { name: 'generic_token',    regex: nameValueRegex('token|secret|(?:api|secret)_?key') },
 ].map(matchAfterEscapedWhitespace);
 
 const BUILTIN_COMPILED_PATTERNS: CompiledRedactionPattern[] = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
@@ -1416,7 +1425,10 @@ export function redactJsonStrings<T>(value: T, config: RedactionConfig = getReda
     // (Node's `set-cookie` array) keep the parent key for the pairing above.
     if (Array.isArray(node)) return node.map((child) => walk(child, key !== undefined && COOKIE_KEY.test(key) ? key : undefined));
     if (node !== null && typeof node === 'object') {
-      return Object.fromEntries(Object.entries(node).map(([childKey, child]) => [childKey, walk(child, childKey)]));
+      // `{"name": "DB_PASSWORD", "value": "…"}`: the value's key is what `name` says.
+      const { name: pairName } = node as { name?: unknown };
+      const keyOf = (childKey: string) => (childKey === 'value' && typeof pairName === 'string' ? pairName : childKey);
+      return Object.fromEntries(Object.entries(node).map(([childKey, child]) => [childKey, walk(child, keyOf(childKey))]));
     }
     return node;
   };
