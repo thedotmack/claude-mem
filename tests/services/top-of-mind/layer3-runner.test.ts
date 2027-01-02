@@ -376,6 +376,50 @@ describe('the page', () => {
     expect(handed[0].toolResponse.events.some(event => event.promptNumber === 5 && event.text.includes('--env staging'))).toBe(true);
   });
 
+  it.each([[0, 2800], [199, 2799], [200, 2800], [201, 2799]])('keeps the match when its lead-in would leave %i characters', async (remaining, kept) => {
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 3, events: [
+      { role: 'assistant', text: 'a'.repeat(3000) },
+      { role: 'assistant', text: 'b'.repeat(3000) },
+    ] });
+    store.saveUserPrompt(CONTENT, 2, 'earlier', sessionDbId);
+    const command = 'copperdeploy --batch-size 713';
+    // With 199 left, making room for the match would cut the last character in half.
+    const log = 'y'.repeat(2998 - remaining) + '🚀';
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [
+      { role: 'tool_result', text: 'x'.repeat(3000) },
+      { role: 'tool_result', text: log },
+      { role: 'tool_use', toolName: 'Bash', text: command },
+    ] });
+    const prior = readArchivedTurn(store.db, { projects: ['proj'], sessionDbId, promptNumber: 2 }).events;
+    const result = await runLayer3(deps(), turn(), miss('copperdeploy'));
+    const events = handed[0].toolResponse.events;
+    expect(events.at(-1)?.text).toBe(command);
+    expect(events.filter(e => e.promptNumber === 2).map(e => e.eventId)).toEqual(prior.map(e => e.eventId));
+    expect(events[3].text).toBe(log.slice(0, kept));
+    expect(result.evidenceChars).toBe(events.reduce((sum, e) => sum + e.text.length, 0));
+    expect(result.evidenceChars).toBeLessThanOrEqual(LAYER3_MAX_EVIDENCE_CHARS);
+  });
+
+  it('uses the last event slot for the match instead of its lead-in', async () => {
+    const notes = (n: number) => Array.from({ length: n }, (_, i) => ({ role: 'assistant' as const, text: `Step ${i}` }));
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 3, events: notes(8) });
+    store.saveUserPrompt(CONTENT, 1, 'earlier', sessionDbId);
+    store.saveUserPrompt(CONTENT, 2, 'earlier', sessionDbId);
+    // The shorter, higher-ranked hit and its six following events leave one slot.
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+      { role: 'assistant', text: 'copperdeploy' }, ...notes(6),
+    ] });
+    const action = 'Run copperdeploy with the settings from the previous release.';
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [
+      { role: 'assistant', text: 'Check the log.' },
+      { role: 'assistant', text: action },
+    ] });
+    await runLayer3(deps(), turn(), miss('copperdeploy'));
+    const events = handed[0].toolResponse.events;
+    expect(events).toHaveLength(LAYER3_MAX_EVENTS);
+    expect(events.at(-1)?.text).toBe(action);
+  });
+
   it.each(['separate', 'shared'])(
     'keeps the earlier action when the two turns have %s findings', async scenario => {
       const projects = ['proj'];
