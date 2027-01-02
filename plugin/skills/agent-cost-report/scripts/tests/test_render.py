@@ -1,6 +1,7 @@
 """Phase 3 tests (plan 3.6, 3.7, 3.8): the renderer against the five report fixtures."""
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -67,6 +68,23 @@ class Fixtures(unittest.TestCase):
             hero = h[h.find('class="hero'): h.find('class="wins-mistakes')]
             self.assertGreaterEqual(hero.count('class="est'), len(MONEY.findall(hero)) - 1, name)   # the "each" figure shares the hero tag
 
+    def test_donut_arcs_use_non_negative_equivalent_offsets(self):
+        for name, h in self.pages.items():
+            self.assertNotIn("stroke-dashoffset=\"-", h, name)
+        d = load(FIXTURES[0]); h = render.page(d)
+        svg = re.search(r'<svg viewBox="0 0 200 200".*?</svg>', h).group(0)
+        circles = re.findall(r'<circle[^>]*>', svg)
+        total_items = [li for li in d["line_items"] if not li.get("trivial")]
+        _, cats = render.cat_sums(total_items)
+        C = 2 * math.pi * 70; off = 0.0
+        self.assertEqual(len(circles), len(cats))
+        for circle, v in zip(circles, cats.values()):
+            m = re.search(r'stroke-dashoffset="([0-9.]+)"', circle)
+            self.assertIsNotNone(m)
+            got = float(m.group(1)); want = (-off) % C
+            self.assertGreaterEqual(got, 0.0)
+            self.assertAlmostEqual(got, want, delta=0.011)
+            off += v / sum(cats.values()) * C
 
 
 class Files(unittest.TestCase):
@@ -158,6 +176,16 @@ class ChromeLookup(unittest.TestCase):
         path, msg, exes, _ = self.pdf("linux", installed=("/Applications/" + MAC_APP,))
         self.assertEqual((path, exes), (None, [])); self.assertIn("PDF skipped, HTML is canonical", msg)
 
+    def test_linux_default_falls_back_to_blood_browser_on_path(self):
+        path, msg, exes, _ = self.pdf("linux", on_path=("blood-browser",))
+        out = os.path.join(self.tmp, "report.pdf")
+        self.assertEqual((path, msg, exes), (out, f"pdf: {out} (printed with Blood Browser; check it before sharing)", ["/usr/bin/blood-browser"]))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".chrome-profile")))
+
+    def test_chrome_wins_over_blood_browser_on_path(self):
+        self.assertEqual(self.pdf("linux", on_path=("google-chrome", "blood-browser"))[2], ["/usr/bin/google-chrome"])
+        self.assertEqual(self.pdf("darwin", on_path=("blood-browser",), installed=("/Applications/" + MAC_APP,))[2], ["/Applications/" + MAC_APP])
+
     def test_macos_default_finds_the_app_bundle_off_path(self):
         self.assertEqual(self.mac()[2], ["/Applications/" + MAC_APP])
         user_app = posix(os.path.join(os.path.expanduser("~"), "Applications", *MAC_APP.split("/")))
@@ -171,8 +199,12 @@ class ChromeLookup(unittest.TestCase):
         self.assertEqual(self.pdf("win32", on_path=("chrome",), installed=(local,), env=env)[2], ["/usr/bin/chrome"])
 
     def test_explicit_chrome_is_never_substituted(self):
-        path, msg, exes, _ = self.mac(chrome="no-such-browser-xyz")
+        path, msg, exes, _ = self.mac(chrome="no-such-browser-xyz", on_path=("blood-browser",))
         self.assertEqual((path, exes), (None, [])); self.assertIn("PDF skipped", msg)
+
+    def test_explicit_blood_browser_is_used_as_given(self):
+        path, msg, exes, _ = self.pdf("linux", on_path=("blood-browser",), chrome="blood-browser")
+        self.assertEqual((path, msg, exes), (os.path.join(self.tmp, "report.pdf"), f"pdf: {os.path.join(self.tmp, 'report.pdf')}", ["/usr/bin/blood-browser"]))
 
     def test_pdf_refreshes_stale_print_html_but_keeps_a_newer_explicit_render(self):
         src = Path(self.tmp, "report.print.html")
