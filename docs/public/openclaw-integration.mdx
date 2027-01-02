@@ -300,7 +300,6 @@ Add `claude-mem` to your OpenClaw gateway's plugin configuration:
         "config": {
           "project": "my-project",
           "syncMemoryFile": true,
-          "workerPort": 37777,
           "observationFeed": {
             "enabled": true,
             "channel": "telegram",
@@ -318,7 +317,7 @@ On OpenClaw versions that gate conversation hooks, a plugin installed from outsi
 Check what OpenClaw registered with `openclaw plugins inspect claude-mem --runtime --json`: `typedHooks` should list `before_prompt_build` and `agent_end`, and `diagnostics` should be empty. (Older OpenClaw has no `inspect`; use `openclaw plugins info claude-mem --json`.)
 
 <Note>
-The claude-mem worker service must be running on the same machine as the OpenClaw gateway. The plugin communicates with it via HTTP on `localhost:37777`.
+The claude-mem worker service must be running on the same machine as the OpenClaw gateway. The plugin communicates with it over HTTP on `127.0.0.1`. Set `workerPort` to the worker's own port, which is `port` in `~/.claude-mem/worker.pid`.
 </Note>
 
 If the worker has a [local API token](/configuration#local-api-token), the plugin reads it from `settings.json` in `~/.claude-mem`, or in the data directory that file names, and sends it with every worker request. It does so only when `workerHost` is a loopback address and `workerPort` is the `CLAUDE_MEM_WORKER_PORT` in `~/.claude-mem/settings.json`. The plugin reads the file when the gateway starts, so restart the gateway after you change the token.
@@ -337,8 +336,8 @@ If the worker has a [local API token](/configuration#local-api-token), the plugi
   Agent IDs excluded from automatic context injection. Useful for agents that curate their own memory and don't need the observation timeline (e.g., `["snarf", "debugger"]`). Observations are still recorded for excluded agents — only the context injection is skipped.
 </ParamField>
 
-<ParamField body="workerPort" type="number" default={37777}>
-  Port for the claude-mem worker service. Override if your worker runs on a non-default port.
+<ParamField body="workerPort" type="number" default="37700 + (uid % 100)">
+  Port for the claude-mem worker service. The default is the worker's own per-user default on macOS and Linux, and `37777` on Windows, where the worker's default depends on the data directory. The installer writes the right value. By hand, use `port` from `~/.claude-mem/worker.pid`.
 </ParamField>
 
 <ParamField body="observationFeed.enabled" type="boolean" default={false}>
@@ -395,6 +394,6 @@ Both are cleared on `gateway_start`.
 
 ## Requirements
 
-- Claude-mem worker service running on `localhost:37777` (or configured port)
+- Claude-mem worker service running on the same machine, at the port set in `workerPort`
 - OpenClaw gateway with plugin support
 - Network access between gateway and worker (localhost only)

@@ -144,4 +144,4 @@ With `--start` and `--end`, the list state also records `period_start` and `peri
 
 ## 4. Tell the user where to look
 
-Open My Work at the URL the script prints (the worker's address, `http://localhost:37777/` by default). New focus areas wait under My Focus as suggestions, and new rules under My Rules. Give the path to `owner-map.md` for the full map, and list the top three focus areas in a line each.
+Open My Work at the URL the script prints (the worker's address). New focus areas wait under My Focus as suggestions, and new rules under My Rules. Give the path to `owner-map.md` for the full map, and list the top three focus areas in a line each.

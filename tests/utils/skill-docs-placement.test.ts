@@ -25,6 +25,10 @@ describe('skill docs placement (#1651)', () => {
     expect(metadata.description).toContain('search, timeline, then selected get_observations');
   });
 
+  it.each(['set-mode', 'owner-goals'])('%s does not send the agent to port 37777, which is not the default', skill => {
+    expect(readFileSync(join(SKILLS_DIR, skill, 'SKILL.md'), 'utf-8')).not.toContain('37777');
+  });
+
   it('smart-explore/SKILL.md contains Language Support section', () => {
     const path = join(SKILLS_DIR, 'smart-explore/SKILL.md');
     expect(existsSync(path)).toBe(true);
