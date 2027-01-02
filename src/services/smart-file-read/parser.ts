@@ -2269,6 +2269,9 @@ function sourceForGrammar(content: string, language: string): string {
   if (language === "c" || language === "cpp") {
     return blankExportMacros(content);
   }
+  // After `width: calc(100% - #{$gap});` the SCSS grammar reads the value as the start
+  // of the next nested selector. An identifier of the same width parses anywhere.
+  if (language === "scss") return content.replace(/#\{[^{}\n]*\}/g, text => "_".repeat(Buffer.byteLength(text)));
   return content;
 }
 
