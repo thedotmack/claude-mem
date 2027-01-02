@@ -296,3 +296,21 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('laravel artisan writes', () => {
+  it.each([
+    'php artisan migrate', 'php artisan migrate:fresh', 'php artisan migrate:rollback',
+    'php artisan db:seed', 'php artisan db:wipe', 'php artisan make:model User -m',
+    'php artisan make:controller HomeController', 'php artisan key:generate',
+    'php artisan migrate --force',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'php artisan migrate:status', 'php artisan route:list', 'php artisan tinker',
+    'php artisan about', 'php artisan list', 'php -v',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});

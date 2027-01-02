@@ -219,6 +219,11 @@ function mutatingSegment(words: string[], depth: number): boolean {
       return inner.length > 0 && (depth >= 2 || mutatingSegment(inner, depth + 1));
     }
     case 'find': return mutatingFind(args, depth);
+    case 'php':
+      // php artisan: the migrate family, db:seed/wipe, make:* scaffolding
+      // and key:generate rewrite the app or its database; migrate:status,
+      // route:list, tinker and about only read.
+      return args[0] === 'artisan' && args.some(arg => /^(?:migrate\b(?!:status)|migrate:(?:fresh|rollback|reset|refresh)|db:(?:seed|wipe)|make:|key:generate)/.test(arg));
     case 'python':
     case 'python3':
       return args[0] === '-m' && /^pip3?$/.test(args[1]) && args.some(arg => PACKAGE_WRITES.has(arg));
