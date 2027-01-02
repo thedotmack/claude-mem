@@ -241,6 +241,18 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'bundle':
+      // `bundle exec <cmd>` runs the command; the rest of the subcommands
+      // change the gemfile's lock or the installed gems.
+      if (args[0] === 'exec') return depth >= 2 || mutatingSegment(args.slice(1), depth + 1);
+      return args.some(arg => /^(?:install|update|upgrade|add|remove|lock|init)$/.test(arg));
+    case 'rails':
+    case 'rake': {
+      // Rails and Rake run these tasks: the db:* family changes the
+      // database, generate/destroy scaffold files. db:migrate:status,
+      // routes, console, server and rake -T only read.
+      return args.some(arg => /^(?:db:(?:migrate|rollback|reset|drop|create|prepare|seed|schema:load|structure:load|purge)|generate|destroy|[gd])$/.test(arg));
+    }
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':

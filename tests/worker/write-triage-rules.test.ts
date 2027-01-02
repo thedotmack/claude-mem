@@ -296,3 +296,21 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('rails and rake writes', () => {
+  it.each([
+    'rails db:migrate', 'rails db:rollback', 'rails db:reset', 'rails db:drop db:create',
+    'rails db:schema:load', 'rails db:seed', 'bin/rails db:migrate',
+    'rails generate model User', 'rails g controller Home', 'rails destroy model User',
+    'rake db:migrate', 'rake db:rollback', 'bundle exec rake db:seed',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'rails db:migrate:status', 'rails routes', 'rails console', 'rails server',
+    'rake db:migrate:status', 'rake -T', 'rake test',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
