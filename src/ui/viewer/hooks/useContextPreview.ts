@@ -38,6 +38,8 @@ export function useContextPreview(settings: Settings): UseContextPreviewResult {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<ProjectCatalog>({ projects: [], sources: [], projectsBySource: {} });
+  // Until the project list is in, no project chosen does not mean there is none.
+  const [catalogRead, setCatalogRead] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const [projects, setProjects] = useState<string[]>([]);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
@@ -53,9 +55,11 @@ export function useContextPreview(settings: Settings): UseContextPreviewResult {
       let data: ProjectCatalog;
       try {
         const response = await fetch('/api/projects?foldMerged=true');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         data = await response.json() as ProjectCatalog;
       } catch (err: unknown) {
         console.error('Failed to fetch projects:', err instanceof Error ? err.message : String(err));
+        setCatalogRead('failed');
         return;
       }
 
@@ -66,6 +70,7 @@ export function useContextPreview(settings: Settings): UseContextPreviewResult {
       };
 
       setCatalog(nextCatalog);
+      setCatalogRead('loaded');
 
       const preferredSource = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true'
         ? null
@@ -158,11 +163,12 @@ export function useContextPreview(settings: Settings): UseContextPreviewResult {
   }, [savedSettings, refresh]);
 
   const stale = shownFor !== currentSelection;
+  const catalogFailed = catalogRead === 'failed';
   return {
     preview: preview === 'No project selected' ? t(preview) : preview,
-    isLoading: isLoading || stale,
+    isLoading: !catalogFailed && (catalogRead === 'loading' || isLoading || stale),
     // An error read for an earlier choice is not this choice's: the preview says it is loading instead.
-    error: error && !stale ? t(error) : null,
+    error: catalogFailed ? t('Failed to load preview') : error && !stale ? t(error) : null,
     projects,
     sources: catalog.sources,
     selectedSource,
