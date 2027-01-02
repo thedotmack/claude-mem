@@ -44,7 +44,7 @@ TAG_PUSH_CMD = re.compile(r"^git\s+push\b(?P<rest>.*)")
 # PowerShell puts the program's name before its error: "gh.exe : GraphQL: ..."
 FAILED = re.compile(r"^(?:[\w.-]+ : )?\W{0,3}(error|fatal|failed|graphql:|npm err!|could not|permission denied|rejected|x pull request)", re.I | re.M)
 PR_NUM = re.compile(r"/pull/(\d+)|^(\d+)$")
-RELEASE_TAG = re.compile(r"^[\w.-]+")
+RELEASE_TAG = re.compile(r"^@?[\w.-]+(?:[/@][\w.-]+)*")                                          # v1.2.3, ui@1.2.3, @acme/ui@1.2.3
 PR_IN_TITLE = re.compile(r"(?:\bPR|pull request)\s*#\s*(\d+)", re.I)
 PUBLISH_TITLE = re.compile(r"\b(published|released|npm publish|tagged)\b", re.I)
 PKG_VER = re.compile(r"(@?[\w][\w./-]*)@(\d+\.\d+\.\d+[\w.-]*)")
@@ -90,7 +90,7 @@ def classify_command(cmd):
         if tag: return dict(kind="publish", how="gh release create", tag=tag.group(0), cmd=cmd[:200])
         m = TAG_PUSH_CMD.match(seg)
         if m:
-            rest = m.group("rest"); v = VERSION.search(rest)
+            rest = m.group("rest"); v = PKG_VER.search(rest) or VERSION.search(rest)
             if "--tags" in rest or v: return dict(kind="publish", how="git push tag", tag=v.group(0) if v else None, cmd=cmd[:200])
     return None
 
@@ -261,7 +261,10 @@ def _key(c, dropped):
     if c.get("how") == "npm publish":
         if pv: return f"{pv.group(1)}@{pv.group(2)}"
         dropped.append(dict(source=c["source"], reason="npm publish result names no package@version", cmd=c.get("cmd"))); return None
-    if c.get("tag"): return f"{c.get('repo') or c.get('project') or '?'}@{c['tag']}"
+    if c.get("tag"):      # the same key as npm publish and a ship observation of that release: package@version, without the v
+        if PKG_VER.fullmatch(c["tag"]): return c["tag"]
+        v = VERSION.fullmatch(c["tag"])
+        return f"{c.get('repo') or c.get('project') or '?'}@{v.group(1) if v else c['tag']}"
     dropped.append(dict(source=c["source"], reason="tag push without an identifiable tag", cmd=c.get("cmd"))); return None
 
 

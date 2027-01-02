@@ -275,6 +275,20 @@ class Build(Transcripts):
         wins.gh_merged_prs("o/r", S, E, run=spy)
         self.assertEqual(seen[0][:6], ["gh", "pr", "list", "--repo", "o/r", "--state"]); self.assertEqual(seen[0][1:3], ["pr", "list"]); self.assertNotIn("merge", seen[0][2])   # read-only: list, never merge
 
+    def test_a_release_is_one_win_however_it_was_seen(self):
+        obs = [dict(id=3, title="Released v1.4.0", ts_ms=S + 3 * H, project="claude-mem/wt", memory_session_id="m1", content_session_id="cs1")]
+        lines = (tool_lines("cs1", S + 1 * H, "git push origin v1.4.0", "* [new tag] v1.4.0 -> v1.4.0", tid="t1")
+                 + tool_lines("cs1", S + 2 * H, "gh release create v1.4.0 --generate-notes", "https://github.com/o/r/releases/tag/v1.4.0", tid="t2"))
+        block, _ = self.build([self.write("a.jsonl", lines)], obs)
+        self.assertEqual([i["key"] for i in block["items"]], ["claude-mem@1.4.0"])
+
+    def test_releases_of_several_packages_are_separate_wins(self):
+        lines = [x for n, tag in enumerate(("ui@1.2.0", "ui@1.3.0", "@acme/core@1.2.0"), 1)
+                 for x in tool_lines("cs1", S + n * H, f"git push origin {tag}", f"* [new tag] {tag} -> {tag}", tid=f"p{n}")
+                 + tool_lines("cs1", S + n * H, f"gh release create '{tag}' --generate-notes", "https://github.com/o/r/releases", tid=f"r{n}")]
+        block, _ = self.build([self.write("a.jsonl", lines)], [])
+        self.assertEqual([i["key"] for i in block["items"]], ["ui@1.2.0", "ui@1.3.0", "@acme/core@1.2.0"])
+
     def test_publish_from_transcript_and_observation_dedup(self):
         f = self.write("a.jsonl", tool_lines("cs1", S + 2 * H, "npm publish", "npm notice Publishing to https://registry.npmjs.org/\n+ claude-mem@13.25.3"))
         obs = [dict(id=3, title="claude-mem 13.25.3 published to npm", ts_ms=S + 3 * H, project="claude-mem/wt", memory_session_id="m1", content_session_id="cs1")]
