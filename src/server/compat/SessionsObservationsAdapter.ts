@@ -17,6 +17,7 @@
 //   - The API key MUST be project-scoped. Cross-project compat calls return
 //     400; we never let compat traffic bypass project scope.
 
+import { win32 } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { z } from 'zod';
 import type { RouteHandler } from '../../services/server/Server.js';
@@ -38,6 +39,7 @@ const observationsSchema = z.object({
   tool_input: z.unknown().optional(),
   tool_response: z.unknown().optional(),
   cwd: z.string().optional(),
+  project: z.string().nullish(),
   agentId: z.string().optional(),
   agentType: z.string().optional(),
   platformSource: z.string().optional(),
@@ -128,6 +130,9 @@ export class SessionsObservationsAdapter implements RouteHandler {
       platformSource,
       agentId: typeof data.agentId === 'string' ? data.agentId : null,
       agentType: typeof data.agentType === 'string' ? data.agentType : null,
+      // The folder label its memories are read by. cwd is a path on the client,
+      // so only its name is used; win32 also splits on `/`.
+      project: data.project?.trim() || win32.basename(data.cwd?.trim() ?? '') || null,
     });
 
     const toolUseId = typeof data.tool_use_id === 'string'
@@ -203,6 +208,7 @@ export async function resolveServerSession(input: {
   platformSource: string | null;
   agentId: string | null;
   agentType: string | null;
+  project?: string | null;
 }): Promise<{ id: string; projectId: string; teamId: string }> {
   const repo = new PostgresServerSessionsRepository(input.pool);
   const platformSource = input.platformSource
@@ -225,6 +231,7 @@ export async function resolveServerSession(input: {
     agentId: input.agentId,
     agentType: input.agentType,
     platformSource,
+    metadata: input.project ? { project: input.project } : {},
   };
   try {
     const created = await repo.create(createInput);

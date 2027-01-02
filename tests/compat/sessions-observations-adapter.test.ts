@@ -305,6 +305,24 @@ describe('Phase 9 compat adapters', () => {
     ]);
   });
 
+  it('POST /api/sessions/observations labels a new session with its folder, so its memories reach that folder', async () => {
+    const labelFor = async (contentSessionId: string, place: Record<string, unknown>) => {
+      const response = await authedFetch(projectScopedApiKey, '/api/sessions/observations', {
+        method: 'POST', body: JSON.stringify({ contentSessionId, tool_name: 'Read', ...place }),
+      });
+      expect(response.status).toBe(200);
+      const { rows } = await client.query(
+        `SELECT metadata->>'project' AS label FROM server_sessions WHERE id = $1`, [(await response.json()).serverSessionId],
+      );
+      return (rows[0] as { label: string | null }).label;
+    };
+
+    expect(await labelFor('folder-posix', { cwd: '/home/dev/billing-api' })).toBe('billing-api');
+    expect(await labelFor('folder-windows', { cwd: 'C:\\work\\billing-api' })).toBe('billing-api');
+    expect(await labelFor('folder-named', { project: 'codex-unattributed' })).toBe('codex-unattributed');
+    expect(await labelFor('folder-none', { project: null })).toBeNull();
+  });
+
   it('POST /api/sessions/observations labels the event with the real client adapter', async () => {
     const post = (body: Record<string, unknown>) => authedFetch(projectScopedApiKey, '/api/sessions/observations', {
       method: 'POST',
