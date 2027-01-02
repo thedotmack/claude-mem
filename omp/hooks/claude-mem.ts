@@ -37,8 +37,9 @@
  *  - Server mode (CLAUDE_MEM_RUNTIME=server) bypasses the worker, so the hook
  *    does the worker's ingest work itself, as hermes/claude-mem/client.py does:
  *    it derives the project key from git, checks CLAUDE_MEM_EXCLUDED_PROJECTS
- *    before every request, drops CLAUDE_MEM_SKIP_TOOLS tools, skips wholly
- *    private prompts, and posts each prompt as a user_prompt event. With
+ *    before every request, drops CLAUDE_MEM_SKIP_TOOLS tools and
+ *    CLAUDE_MEM_SKIP_BASH_PATTERNS commands, skips wholly private prompts,
+ *    and posts each prompt as a user_prompt event. With
  *    CLAUDE_MEM_OBSERVER_ENABLED=false it sends no event and no session end.
  */
 
@@ -149,8 +150,8 @@ const REQUEST_TIMEOUT_MS = 5_000;
 
 // Server mode sends events straight to the server, which never runs the
 // worker's ingest gates, so the hook applies them itself (as the Claude Code
-// hooks and the Hermes plugin do): project exclusion, CLAUDE_MEM_SKIP_TOOLS and
-// CLAUDE_MEM_OBSERVER_ENABLED.
+// hooks and the Hermes plugin do): project exclusion, CLAUDE_MEM_SKIP_TOOLS,
+// CLAUDE_MEM_SKIP_BASH_PATTERNS and CLAUDE_MEM_OBSERVER_ENABLED.
 type ServerTarget = {
   mode: "server";
   baseUrl: string;
@@ -159,6 +160,10 @@ type ServerTarget = {
   excludedProjects: string;
   // Lower-cased CLAUDE_MEM_SKIP_TOOLS entries.
   skipTools: Set<string>;
+  // CLAUDE_MEM_SKIP_BASH_PATTERNS; null when unset or not a valid regex.
+  skipCommands: RegExp | null;
+  // CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT
+  skipNeedsEverySegment: boolean;
   captureEnabled: boolean;
 };
 // `token` is the local API token, empty when the worker needs none.
@@ -252,6 +257,14 @@ function resolveWorkerToken(settings: Record<string, unknown>, baseUrl: string):
   return typeof token === "string" ? token.trim() : "";
 }
 
+function commandPattern(pattern: string): RegExp | null {
+  try {
+    return pattern ? new RegExp(pattern) : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveRuntime(): RuntimeTarget {
   const settings = readClaudeMemSettings();
   const selected = setting(settings, "CLAUDE_MEM_RUNTIME", "worker").trim().toLowerCase();
@@ -270,6 +283,8 @@ function resolveRuntime(): RuntimeTarget {
         projectId,
         excludedProjects: setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", ""),
         skipTools,
+        skipCommands: commandPattern(setting(settings, "CLAUDE_MEM_SKIP_BASH_PATTERNS", "").trim()),
+        skipNeedsEverySegment: setting(settings, "CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT", "false") === "true",
         captureEnabled: setting(settings, "CLAUDE_MEM_OBSERVER_ENABLED", "true") !== "false",
       };
     }
@@ -345,6 +360,22 @@ function serverSkipsTool(rt: ServerTarget, toolName: string, nativeToolName: str
   // A qualified MCP exclusion keeps its server scope, as in isToolSkipped.
   const native = nativeToolName.toLowerCase();
   return !native.startsWith("mcp__") && rt.skipTools.has(native);
+}
+
+// One part of a shell command, up to a separator outside quotes. It stops at syntax
+// simpleCommandSegments (src/shared/shell-command-skip.ts) calls ambiguous.
+const COMMAND_PART = /(?:[^%^!`\\$'"<>(){}#;|&\n\r]|'[^%^!'"<>(){};|&\n\r]*'|"[^%^!`\\$"\n\r]*")+/g;
+
+/** CLAUDE_MEM_SKIP_BASH_PATTERNS, with the result of isShellCommandSkipped (src/shared/shell-command-skip.ts). */
+function serverSkipsCommand(rt: ServerTarget, toolName: string, toolInput: unknown): boolean {
+  const pattern = rt.skipCommands;
+  const command = (toolInput as { command?: unknown } | undefined)?.command;
+  if (!pattern || toolName !== "Bash" || typeof command !== "string" || !command || !pattern.test(command)) return false;
+  if (!rt.skipNeedsEverySegment) return true;
+  // Anything left over but separators is ambiguous, so the command is kept.
+  if (/[^;|&\n\r]/.test(command.replace(COMMAND_PART, ""))) return false;
+  const parts = (command.match(COMMAND_PART) ?? []).map(part => part.trim()).filter(Boolean);
+  return parts.length > 0 && parts.every(part => pattern.test(part));
 }
 
 // Resolved once per omp session (session_start / session_switch clears it), so
@@ -959,7 +990,8 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
           target.excluded = true;
           return;
         }
-        if (!rt.captureEnabled || serverSkipsTool(rt, toolName, nativeToolName)) return;
+        if (!rt.captureEnabled || serverSkipsTool(rt, toolName, nativeToolName)
+          || serverSkipsCommand(rt, toolName, toolInput)) return;
         const payload: Record<string, unknown> = {
           tool_name: toolName,
           tool_input: stripPrivateFromValue(toolInput),

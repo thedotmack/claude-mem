@@ -1121,6 +1121,31 @@ class ServerModeTest(unittest.TestCase):
                 self.assertEqual([r["body"]["payload"]["tool_name"] for r in fake.requests],
                                  [tool for tool in tools if tool not in dropped])
 
+    def test_hosted_shell_commands_that_match_the_skip_pattern_are_not_sent(self):
+        commands = ["ls -la", 'ls "a;b" && pwd; ls | cat', "ls && rm -rf b", "ls > out", "ls $HOME", "ls 'a & b'",
+                    'ls "open', "git status", 'echo "a; ls"']
+        pattern = r" ^(ls|cat|pwd)\b "
+        for name, settings, kept in (
+                ("whole command", {}, commands[-2:]),
+                ("every segment", {"CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT": True}, commands[2:]),
+                ("invalid pattern", {"CLAUDE_MEM_SKIP_BASH_PATTERNS": "("}, commands)):
+            with self.subTest(name=name):
+                fake = FakeClaudeMem()
+                self.addCleanup(fake.close)
+                directory = tempfile.mkdtemp(prefix="claude_mem-data-")
+                self.addCleanup(remove_tree, directory)
+                with open(os.path.join(directory, "settings.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"CLAUDE_MEM_SKIP_BASH_PATTERNS": pattern, **settings}, handle)
+                client = client_module.ClaudeMemClient(client_module.Config.resolve({
+                    "CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_RUNTIME": "server", "CLAUDE_MEM_SERVER_URL": fake.base,
+                    "CLAUDE_MEM_SERVER_API_KEY": "key", "CLAUDE_MEM_SERVER_PROJECT_ID": "project"}))
+                self.addCleanup(client.close)
+                for command in commands:
+                    client.record_tool("session", REPO, "terminal", {"command": command}, "done")
+                client.record_tool("session", REPO, "custom_terminal", {"command": "ls"}, "done")
+                self.assertTrue(client.flush(3.0))
+                self.assertEqual([r["body"]["payload"]["tool_input"]["command"] for r in fake.requests], kept + ["ls"])
+
     def test_no_event_and_no_session_end_when_capture_is_off(self):
         for off in ("false", False):
             with self.subTest(saved=off):

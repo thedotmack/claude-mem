@@ -122,6 +122,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_SERVER_URL', 'CLAUDE_MEM_SERVER_API_KEY', 'CLAUDE_MEM_SERVER_PROJECT_ID',
   'CLAUDE_MEM_SERVER_BETA_URL', 'CLAUDE_MEM_SERVER_BETA_API_KEY', 'CLAUDE_MEM_SERVER_BETA_PROJECT_ID',
   'CLAUDE_MEM_EXCLUDED_PROJECTS', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_INTERNAL', 'CLAUDE_MEM_OBSERVER_ENABLED',
+  'CLAUDE_MEM_SKIP_BASH_PATTERNS', 'CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT',
 ] as const;
 
 describe('OMP Claude Mem hook', () => {
@@ -1654,6 +1655,35 @@ describe('OMP Claude Mem hook', () => {
       const tools = requests.filter(r => r.body.eventType === 'tool_use')
         .map(r => (r.body.payload as { tool_name: string }).tool_name);
       expect(tools).toEqual(['Read']);
+    });
+
+    it.each([
+      ['the whole command', {}, ['git status', 'echo "a; ls"']],
+      ['every segment', { CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT: true },
+        ['ls && rm -rf b', 'ls > out', 'ls $HOME', "ls 'a & b'", 'ls "open', 'git status', 'echo "a; ls"']],
+      ['an invalid pattern', { CLAUDE_MEM_SKIP_BASH_PATTERNS: '(' }, null],
+    ])('drops shell commands that match CLAUDE_MEM_SKIP_BASH_PATTERNS (%s)', async (_form, settings, kept) => {
+      const commands = [
+        'ls -la', 'ls "a;b" && pwd; ls | cat', 'ls && rm -rf b', 'ls > out', 'ls $HOME', "ls 'a & b'", 'ls "open',
+        'git status', 'echo "a; ls"',
+      ];
+      writeServerSettings({ CLAUDE_MEM_SKIP_BASH_PATTERNS: ' ^(ls|cat|pwd)\\b ', ...settings });
+      const requests: CapturedRequest[] = [];
+      installServerCapture(requests);
+      const handlers = registerHook();
+      const cwd = '/work/acme';
+
+      await handlers.session_start?.();
+      await handlers.before_agent_start?.({ prompt: 'run things' }, { cwd });
+      for (const command of commands) {
+        await handlers.tool_result?.({ toolName: 'bash', input: { command }, content: 'output' }, { cwd });
+      }
+      await handlers.tool_result?.({ toolName: 'todo', input: { command: 'ls' }, content: 'kept' }, { cwd });
+      await drainMicrotasks();
+
+      const sent = requests.filter(r => r.body.eventType === 'tool_use')
+        .map(r => (r.body.payload as { tool_input: { command: string } }).tool_input.command);
+      expect(sent).toEqual([...(kept ?? commands), 'ls']);
     });
 
     it.each([
