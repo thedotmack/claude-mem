@@ -416,6 +416,7 @@ export function getPriorSessionMessages(
   const priorSessionObs = observations.find(obs =>
     normalizePlatformSource(obs.platform_source) === 'claude' &&
     !obs.memory_session_id?.startsWith('manual-') &&
+    Boolean(obs.content_session_id || obs.memory_session_id) && // a note on a server has no session
     obs.memory_session_id !== currentSessionId && obs.content_session_id !== currentSessionId);
   if (!priorSessionObs) {
     return { assistantMessage: '' };

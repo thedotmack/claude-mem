@@ -391,6 +391,16 @@ describe('POST /v1/context recency mode (no query)', () => {
     expect(result.contents).toEqual(['retained summary', 'allowed mode memory']);
   });
 
+  it('keeps a saved note, which has no mode type or concepts, under mode filters', async () => {
+    await storage.observations.create({
+      projectId, teamId, kind: 'manual', content: 'saved note', metadata: { project: 'mode-filtered' },
+    });
+    const result = await context({
+      folderProjects: ['mode-filtered'], observationTypes: ['decision'], observationConcepts: ['pattern'],
+    });
+    expect(result.contents).toEqual(['saved note']);
+  });
+
   it('treats an empty type or concept selection as no observations and preserves omitted-filter compatibility', async () => {
     await seedModeFilteredRows();
     for (const filters of [{ observationTypes: [] }, { observationConcepts: [] }]) {

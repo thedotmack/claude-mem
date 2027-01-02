@@ -142,8 +142,9 @@ const SEARCH_SCOPE_SQL = `
 
 // The bind positions differ between the plain and hybrid reads. They are
 // application-owned SQL fragments; all selected mode IDs remain bound values.
+// A note someone saved ('manual') has no mode type or concepts, so it passes like a summary.
 function observationModeFilterSql(types: string, concepts: string): string {
-  return `(observations.kind = 'summary' OR (
+  return `(observations.kind IN ('summary', 'manual') OR (
     (${types}::text[] IS NULL OR observations.kind = ANY(${types}::text[]))
     AND (${concepts}::text[] IS NULL OR EXISTS (
       SELECT 1 FROM jsonb_array_elements_text(
