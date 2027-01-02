@@ -45,6 +45,12 @@ const MAX_FILE_SIZE = 512 * 1024;
 // Languages whose source spells an owner with `::` (`Store::reset`).
 const SCOPE_SEPARATOR_LANGUAGES = new Set(["cpp", "rust", "php"]);
 
+// Ruby writes `Billing::Invoice` for the class listed as `Billing.Invoice`, and can
+// declare it in one piece as `class Billing::Invoice`.
+function dotRubyScope(name: string, language: string): string {
+  return language === "ruby" ? name.replace(/^::/, "").replaceAll("::", ".") : name;
+}
+
 export interface SearchResult {
   foldedFiles: FoldedFile[];
   matchingSymbols: SymbolMatch[];
@@ -264,6 +270,7 @@ export async function searchCodebase(
     let fileHasMatch = pathMatch > 0;
     const fileSymbolMatches: SymbolMatch[] = [];
     const symbolQueryParts = symbolPartsFor(parsed.language);
+    const scopedQuery = dotRubyScope(queryLower, parsed.language);
 
     const checkSymbols = (symbols: typeof parsed.symbols, parent?: string) => {
       for (const sym of symbols) {
@@ -281,20 +288,21 @@ export async function searchCodebase(
         // Score the symbol's own name, so a class or module query does not match
         // every method under it. Qualified Ruby queries retain their owner and
         // method separator, including a partial method name.
-        const separator = qualifiedName.includes('#')
-          ? qualifiedName.lastIndexOf('#') : qualifiedName.lastIndexOf('.');
-        const ownerPrefix = qualifiedName.slice(0, separator + 1).toLowerCase();
+        const qualifiedLower = dotRubyScope(qualifiedName.toLowerCase(), parsed.language);
+        const separator = qualifiedLower.includes('#')
+          ? qualifiedLower.lastIndexOf('#') : qualifiedLower.lastIndexOf('.');
+        const ownerPrefix = qualifiedLower.slice(0, separator + 1);
         // A partial Ruby method query must name its complete owner and method
         // separator; a class-only query still must not pull in every method.
         const qualifiedRubyScore = parsed.language === 'ruby' && sym.kind === 'method'
-          && separator >= 0 && queryLower.startsWith(ownerPrefix)
-          && queryLower.length > ownerPrefix.length
-          ? matchScore(qualifiedName.toLowerCase(), [queryLower]) : 0;
-        const rubyQualifiedQuery = parsed.language === 'ruby' && /[#.]/.test(queryLower);
+          && separator >= 0 && scopedQuery.startsWith(ownerPrefix)
+          && scopedQuery.length > ownerPrefix.length
+          ? matchScore(qualifiedLower, [scopedQuery]) : 0;
+        const rubyQualifiedQuery = parsed.language === 'ruby' && /[#.]/.test(scopedQuery);
         const nameLower = sym.name.toLowerCase();
         const ownNameScore = rubyQualifiedQuery
           ? (sym.kind === 'method' ? qualifiedRubyScore
-            : matchScore(qualifiedName.toLowerCase(), [queryLower]))
+            : matchScore(qualifiedLower, [scopedQuery]))
           : matchScore(nameLower, symbolQueryParts);
         const nameScore = parsed.language === "go" && sym.kind === "method"
           ? scoreGoMethodName(qualifiedName.toLowerCase(), queryLower, queryParts, sym.shortName?.toLowerCase())
