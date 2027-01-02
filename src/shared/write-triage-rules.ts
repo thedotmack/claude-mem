@@ -89,7 +89,7 @@ DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
 const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file))$/;
 
 const PACKAGE_MANAGERS = new Set([
-  'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
+  'npm', 'pnpm', 'yarn', 'bun', 'deno', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
 ]);
 const PACKAGE_WRITES = new Set([
   'install', 'i', 'add', 'remove', 'rm', 'uninstall', 'update', 'upgrade', 'publish', 'init', 'ci',
