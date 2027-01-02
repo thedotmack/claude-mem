@@ -113,16 +113,16 @@ You can switch between Claude and Gemini at any time:
 
 ## Error Behavior
 
-When Gemini refuses a request, queued observations stay pending; what happens next depends on the refusal:
+What happens to waiting activity depends on why Gemini refused the request. Activity discarded below is never replayed: saving starts again with new activity.
 
 - **Per-minute throttle** (a 429 whose quota is per minute): claude-mem waits the delay Google names and resumes. If the throttle keeps refusing, Gemini is held for 90 seconds.
-- **Spent daily (or weekly, monthly) quota** (a 429 naming a per-day quota): Gemini is held for 30 minutes, then one request checks whether the quota has reset.
-- **Region not served** ("User location is not supported"): capture pauses with the work kept, and the next session start says to switch providers. Gemini is re-checked once every 30 minutes. Extra keys are not tried, since every key gets the same answer.
+- **Spent daily (or weekly, monthly) quota** (a 429 naming a per-day quota): Gemini is held for 30 minutes, then one request checks whether the quota has reset. Activity waiting to be saved is discarded.
+- **Region not served** ("User location is not supported"): capture pauses, waiting activity is discarded, and the next session start says to switch providers. Gemini is re-checked once every 30 minutes. Extra keys are not tried, since every key gets the same answer.
 - **Invalid or revoked key**: with extra keys configured, the next key is tried; otherwise the same pause, and the notice says to fix the key.
-- **Server errors and network faults**: paused with the work kept, then resumed automatically on a backoff.
+- **Server errors and network faults**: paused with the work kept in the worker's memory for up to 5 minutes, then resumed automatically on a backoff.
 - **Other malformed requests** (HTTP 400): that session's pending observations are dropped. A request too long for the model's window retires the conversation instead and keeps them.
 
-To keep capturing while Gemini is held, configure a [quota fallback](/usage/quota-fallback) (opt-in, off by default). Extra keys rotate within Gemini ([Multi-Key Rotation](/usage/multi-key-rotation)). To switch providers for good, change `CLAUDE_MEM_PROVIDER`.
+While Gemini is held for quota, throttling or an outage, new activity goes to your Anthropic plan by default if Claude can run on this machine; see [quota fallback](/usage/quota-fallback) to choose another provider or turn it off. Extra keys rotate within Gemini ([Multi-Key Rotation](/usage/multi-key-rotation)). To switch providers for good, change `CLAUDE_MEM_PROVIDER`.
 
 ## Troubleshooting
 
@@ -159,8 +159,8 @@ Claude-mem enforces these limits automatically with built-in delays between requ
 </Tip>
 
 If you hit rate limits:
-- The pending observations stay queued and resume when the limit resets (see [Error Behavior](#error-behavior))
-- Or configure a [quota fallback](/usage/quota-fallback), or switch back to Claude as your primary provider
+- A per-minute throttle keeps waiting observations and resumes; a spent daily quota discards them (see [Error Behavior](#error-behavior))
+- New activity goes to the [quota fallback](/usage/quota-fallback) while Gemini is held, or you can switch back to Claude as your primary provider
 
 ### Observation Quality
 
