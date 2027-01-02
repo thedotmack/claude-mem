@@ -217,6 +217,10 @@ function hasActiveFilters(): boolean {
   return Boolean(state.query || state.project !== 'all' || state.obsType !== 'all');
 }
 
+function withChosen(options: string[], chosen: string): string[] {
+  return chosen === 'all' || options.includes(chosen) ? options : [chosen, ...options];
+}
+
 function dedupeById<T extends { id: number }>(existing: T[], incoming: T[]): T[] {
   const seen = new Set(existing.map((item) => item.id));
   const merged = [...existing];
@@ -780,7 +784,8 @@ function render(): void {
   const t = strings();
   const d = state.data;
   const online = Boolean(d?.worker?.online);
-  const projects = d?.projects || [];
+  // An agent can open the board with a project or type the lists lack; the select must still name what filters the rows.
+  const projects = withChosen(d?.projects || [], state.project);
   const disabled = state.busyAction ? 'disabled' : '';
   const hasViewer = Boolean(d?.worker?.viewerUrl && isSafeHttpUrl(d.worker.viewerUrl));
   const dbSizeLabel = d?.stats?.dbSizeBytes !== null && d?.stats?.dbSizeBytes !== undefined
@@ -806,7 +811,7 @@ function render(): void {
     state.tab === 'observations'
       ? `<select id="type-select" class="input select-compact" aria-label="${escapeHtml(t.allTypes)}">
           <option value="all" ${state.obsType === 'all' ? 'selected' : ''}>${escapeHtml(t.allTypes)}</option>
-          ${OBS_TYPE_FILTER_OPTIONS.map(
+          ${withChosen(OBS_TYPE_FILTER_OPTIONS, state.obsType).map(
             (typeKey) =>
               `<option value="${escapeHtml(typeKey)}" ${state.obsType === typeKey ? 'selected' : ''}>${escapeHtml(t.typeLabels[typeKey] || typeKey)}</option>`,
           ).join('')}
