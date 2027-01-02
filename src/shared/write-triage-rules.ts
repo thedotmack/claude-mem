@@ -90,10 +90,11 @@ const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubec
 
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
+  'choco', 'chocolatey', 'scoop', 'winget',
 ]);
 const PACKAGE_WRITES = new Set([
   'install', 'i', 'add', 'remove', 'rm', 'uninstall', 'update', 'upgrade', 'publish', 'init', 'ci',
-  'link', 'unlink', 'migrate', 'sync', 'require', 'get', 'lock',
+  'link', 'unlink', 'migrate', 'sync', 'require', 'get', 'lock', 'reset', 'hold', 'unhold', 'pin',
 ]);
 
 function mutatingGit(args: string[]): boolean {
@@ -226,6 +227,9 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'sh':
     case 'zsh':
       return /^-[a-zA-Z]*c$/.test(args[0]) && !!args[1] && (depth >= 2 || mutatingCommand(args[1], depth + 1));
+    case 'powershell':
+    case 'pwsh':
+      return /^-(?:c|command)$/i.test(args[0]) && !!args[1] && (depth >= 2 || mutatingCommand(args[1], depth + 1));
     case 'git': return mutatingGit(args);
     case 'sed':
     case 'perl': return args.some(arg => /^(-[a-zA-Z]*i|--in-place(?:=|$))/.test(arg));
