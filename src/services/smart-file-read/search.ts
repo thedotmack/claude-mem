@@ -18,7 +18,7 @@ const CODE_EXTENSIONS = new Set([
   ".inl", ".ipp", ".tpp", ".ino",
   ".swift",
   ".kt", ".kts",
-  ".php",
+  ".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".php8",
   ".vue", ".svelte",
   ".lua",
   ".scala", ".sc", ".sbt",
