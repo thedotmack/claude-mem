@@ -31,6 +31,27 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees writes made with gcloud storage', () => {
+    for (const command of [
+      'gcloud storage cp dist/* gs://acme-site/',
+      'gcloud storage rm -r gs://acme-site/old',
+      'gcloud storage mv gs://a/x gs://b/x',
+      'gcloud storage rsync -r build/ gs://acme-site/',
+      'gcloud --project acme storage cp a gs://b',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'gcloud storage ls gs://acme-site/',
+      'gcloud storage du -s gs://acme-site/',
+      'gcloud storage cat gs://acme-site/f',
+      'gcloud compute instances list',
+      'gcloud projects list',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },
