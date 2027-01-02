@@ -2968,6 +2968,15 @@ export async function main() {
 
       const result = await adoptMergedWorktrees({ repoPath, dryRun, onlyBranch });
 
+      if (!result.parentProject) {
+        console.error(`${path.resolve(repoPath)} is not in a git repository, so there are no worktrees to adopt.`);
+        process.exit(1);
+      }
+      if (onlyBranch && result.errors.length === 0 && result.mergedBranches.length === 0) {
+        console.error(`No worktree of ${result.repoPath} is on branch ${onlyBranch}, so nothing was adopted. For a worktree that was removed, leave out --branch.`);
+        process.exit(1);
+      }
+
       const tag = result.dryRun ? '(dry-run)' : '(applied)';
       console.log(`\nWorktree adoption ${tag}`);
       console.log(`  Parent project:       ${result.parentProject || '(unknown)'}`);
@@ -2980,7 +2989,7 @@ export async function main() {
       for (const err of result.errors) {
         console.log(`  ! ${err.worktree}: ${err.error}`);
       }
-      process.exit(0);
+      process.exit(result.errors.length > 0 ? 1 : 0);
     }
 
     case 'project': {
